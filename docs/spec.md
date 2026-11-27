@@ -1,0 +1,417 @@
+# 3D Model Manager — specification
+
+A Windows desktop app for one person on one PC that gets 3D files out of Downloads and into a tidy store on a
+server share, and lets you find, preview and open any model without starting a slicer.
+
+Everything here was decided in a design interview. Items marked *(default)* were chosen without asking:
+change them freely.
+
+## Goals and non-goals
+
+Goals:
+
+- File a downloaded model into the store in one drag.
+- Browse, search and preview the whole store, including 3D previews, without opening a slicer.
+- Keep the store a plain folder tree that still makes sense in Explorer.
+- Tidy the existing, messy store into that tree once.
+
+Not goals:
+
+- Several users or several PCs. There is no sync and no sharing of the catalog.
+- Secrecy. The hidden library keeps models out of the way; it does not protect them.
+- Slicing, toolpath previews or printer control.
+- Previews inside Explorer (a shell thumbnail handler).
+- Rendering STEP files.
+
+## Vocabulary
+
+| Term | Meaning |
+|---|---|
+| **Store** | One root folder on the server share (a UNC path, e.g. `\\server\3d`). It holds the libraries. |
+| **Library** | A top-level folder in the store. Libraries are flat: there are no sub-libraries. |
+| **Model** | A folder directly inside a library. The unit of everything: filing, tags, notes, thumbnails, delete. |
+| **Hidden library** | The one built-in library that doesn't appear in the app unless "Show hidden" is on. |
+| **Inbox** | A watched folder outside the store, such as Downloads, whose items wait to be filed. |
+| **Inbox item** | Something directly inside an inbox folder that is, or contains, a 3D file. |
+| **Filing** | Moving an inbox item into the store, where it becomes a model or joins one. |
+| **Catalog** | The app's local SQLite database: an index of the store, plus the metadata that lives only there. |
+| **3D file** | A file with one of the extensions in the table below. Images, PDFs and text files are attachments, not 3D files. |
+
+## File types
+
+| Extension | Kind | Thumbnail | 3D viewer | Extra |
+|---|---|---|---|---|
+| `.stl` | mesh | rendered | yes | |
+| `.obj` | mesh | rendered | yes | assumed to be in mm; you can set cm, m or inch per file |
+| `.3mf` | mesh / slicer project | embedded thumbnail, else rendered | yes | uses the unit the file declares |
+| `.gcode` | print file | the slicer's embedded thumbnail | no | print time, filament, layer height, printer, material |
+| `.step`, `.stp` | CAD | file-type icon | no | |
+| `.f3d` | CAD (Fusion) | the PNG preview inside it, else icon | no | an `.f3d` is a zip; the preview sits in a `Previews` folder |
+| `.blend` | source (Blender) | embedded thumbnail where present, else icon | no | |
+| `.scad` | source (OpenSCAD) | file-type icon | no | |
+| anything else in a model folder | attachment | photos can be the model's cover | no | |
+
+Only 3D files make something an inbox item or a model. A folder holding nothing but photos is neither.
+
+## On-disk layout
+
+```
+\\server\3d\                      the store
+├─ Miniatures\                    a library
+│  ├─ Goblin\                     a model
+│  │  ├─ goblin_body.stl
+│  │  ├─ goblin_base.stl
+│  │  ├─ goblin.3mf
+│  │  ├─ goblin_0.2mm_PLA.gcode
+│  │  ├─ supported\               subfolders belong to the model
+│  │  └─ photo.jpg
+│  └─ Benchy\
+├─ Tools\
+├─ Unsorted\                      an ordinary library; the tidy-up's catch-all
+├─ _Hidden\                       the hidden library
+├─ _Trash\                        deleted models (not a library)
+└─ _Backup\                       catalog backups and tidy-up logs (not a library)
+```
+
+- Folders whose names start with `_` are reserved. Only `_Hidden` is a library. *(default names)*
+- Everything inside a model folder belongs to that model, subfolders included.
+- A file directly inside a library, or directly in the store root, doesn't fit the layout. The app flags it,
+  and the tidy-up proposes a model folder for it.
+- The app writes nothing else to the store. There are no sidecar files in model folders: metadata lives in
+  the catalog.
+
+## The catalog
+
+- A local SQLite database at `%APPDATA%\3d-model-manager\catalog.sqlite`. Thumbnails are cached in
+  `%LOCALAPPDATA%\3d-model-manager\thumbs\`, keyed by content hash. *(default)*
+- **The index**, rebuildable from the store at any time: libraries, models with their paths, and files with
+  path, size, modified time and hash.
+- **The metadata**, which exists only in the catalog, so the catalog is its source of truth: tags, notes,
+  source URL, designer, the pinned cover, OBJ unit overrides, collections (later), the inbox's ignore list,
+  and source URLs
+  waiting for confirmation (later).
+- **Backup.** When the app closes, it copies the catalog to `_Backup\catalog-YYYYMMDD-HHMMSS.sqlite` and
+  keeps the last 5 copies. *(default)* Settings has "Restore catalog from backup", and the first run offers it
+  when the store already has a `_Backup` folder.
+- **Identity.** A model is a catalog id, never a path. Its path is only where it was last seen.
+
+### Keeping the catalog in step with the store
+
+- On launch, the app rescans the whole store: a directory listing compared by size and modified time, with
+  only changed files re-hashed. The store is under 50 GB, so even the first full hash takes minutes.
+- While the app is open, a filesystem watcher on the store picks up changes, and a full rescan runs every
+  10 minutes as a safety net, because watchers on SMB shares miss events. *(default interval)*
+- Hashes are BLAKE3 of the file content. *(default)*
+
+### Renames and moves done in Explorer
+
+On a rescan, a model whose folder is gone is *missing*, and a folder with no catalog entry is *new*.
+
+1. A new folder whose set of 3D-file hashes equals a missing model's set is that model. It is reattached
+   automatically: it keeps its id, tags and notes, and its path and library are updated.
+2. A new folder holding at least half of a missing model's 3D files *(default threshold)* is listed under
+   **Orphaned** with the suggested match. One click reattaches it.
+3. A missing model with no match goes to Orphaned. You reattach it to a folder you pick, or drop its metadata.
+4. A new folder with no match becomes a new model with no metadata.
+
+A rename or move done in the app never goes through these steps: the app updates the catalog as it moves.
+
+## Libraries
+
+- Create one (the app makes the folder), rename one (the app renames the folder), delete one. Deleting
+  works only on an empty library; otherwise the app says to move or delete its models first. *(default)*
+- `Unsorted` is created on first run and is an ordinary library.
+- For grouping finer than libraries, use tags (and collections, later).
+
+## The hidden library
+
+- One built-in library, in the folder `_Hidden`.
+- A "Show hidden" toggle. It is off on every launch, and once turned on it stays on until the app closes.
+- While it is off, hidden models appear nowhere: not in the sidebar, grids, search results, tag counts,
+  collections, the Orphaned list or the trash. The inbox's duplicate badge (later) says "Already in store"
+  without naming the library.
+- **Hiding a model:** its context menu has "Hide", which moves it to the hidden library. This works while the
+  toggle is off, and the model disappears from view.
+- **Un-hiding:** with the toggle on, drag the model to another library.
+- This is not a security feature. The folder stays visible in Explorer, and there is no password or
+  encryption.
+
+## Inboxes
+
+- Any number of folders outside the store, e.g. `%USERPROFILE%\Downloads`.
+- Scanned on launch and watched only while the app is open.
+- **What counts as an item.** Inbox items are the direct children of the inbox folder that are:
+  - a 3D file;
+  - a folder with a 3D file anywhere inside it;
+  - a `.zip` with a 3D file anywhere inside it. Its contents are previewed from inside the zip, read in
+    memory, without extracting to disk.
+- **What is skipped.** Partial downloads (`.crdownload`, `.part`, `.tmp`) and files whose size is still
+  changing are skipped; a file counts once its size has been stable for 2 seconds. *(default)* Only `.zip`
+  counts as an archive: `.rar` and `.7z` are skipped, and you extract those yourself.
+- The inbox lists everything that's there, newest first by modified time. There is no "only new" filter:
+  the backlog is work to clear.
+- Each item shows a thumbnail, name, type, size and date. Zips and folders expand to show the 3D files inside.
+- **Other actions besides filing:**
+  - **Recycle** sends the item to the Windows Recycle Bin.
+  - **Ignore** leaves it on disk but drops it from the inbox for good. It is remembered by path and hash,
+    so a new download that reuses the name with different content shows up again. Settings lists ignored
+    items so you can un-ignore them. *(default)*
+- **Later:** a badge on items that are already in the store. "Already in Library\Model" means every 3D file
+  matches by hash; "Partly in store" means some do.
+
+## Filing
+
+### Dropping an item on a library makes a new model
+
+| Item | Model folder name | What goes in it |
+|---|---|---|
+| a loose file `benchy.stl` | `benchy` | the file |
+| a folder `Goblin` | `Goblin` | the folder's contents, structure kept |
+| a zip `goblin-v2.zip` | `goblin-v2` | the extracted contents; then the zip goes to the Recycle Bin |
+
+- If everything in a zip sits inside one top-level folder, that wrapper folder is dropped, so you don't get
+  `goblin-v2\goblin-v2\`. *(default)*
+- Characters Windows doesn't allow in names become `_`, and trailing dots and spaces are trimmed. *(default)*
+  You rename the model later in the app.
+- Dragging several items at once makes one model per item. To make one model from several loose files, put
+  them in a folder first.
+
+### Dropping an item on a model adds to it
+
+- A loose file goes into the model folder.
+- A folder's contents are merged into the model folder.
+- A zip is extracted into the model folder (with the same wrapper rule), and the zip goes to the Recycle Bin.
+- When a file of the same name already exists: identical content is skipped, and different content is saved
+  as `name (2).ext`. *(default)*
+
+### Name clashes
+
+Dropping on a library that already has a model folder of that name asks:
+
+- **Add into existing model** (merged as above),
+- **Save as `<name> (2)`**,
+- **Cancel**.
+
+With several items, the prompt offers "Do this for the remaining clashes". *(default)*
+
+### How a move runs
+
+- **From outside the store** (inbox or Explorer): copy to the store, verify the copy by hash, then remove the
+  source. Moved files are deleted once the copy is verified; only zips go to the Recycle Bin.
+- **Inside the store** (rename, moving between libraries, hide, trash, tidy-up): a rename on the share, not a
+  copy.
+- If anything fails (the share drops, a file is locked), the partial copy is removed and the source is left
+  untouched. The item stays in the inbox with the error shown.
+- A new model is indexed and its thumbnail rendered right away.
+- Filing is disabled while the store is unreachable.
+
+### Dragging in from Explorer
+
+Files and folders dropped from any Explorer window onto a library or a model are filed exactly like inbox
+items: moved, not copied (copy → verify → delete the original).
+
+### Source URL detection (later)
+
+- When a filed file or zip carries a `Zone.Identifier` stream (Windows writes one on download), the app
+  takes `ReferrerUrl`, which is usually the model's page, falling back to `HostUrl`.
+- Title and designer come from 3MF metadata where present (MakerWorld and Bambu Studio projects).
+- Nothing is saved silently. The new model shows a bar, "Source detected: printables.com/model/… — Keep /
+  Edit / Discard". Filing isn't held up, and unanswered ones wait under a "Source to confirm" filter.
+- Until then (in v1), you type or paste the source URL and designer yourself.
+
+## Browsing the store
+
+- **Sidebar:** Inboxes (with item counts), Libraries, Collections (later), Orphaned (only when not empty),
+  Trash. The hidden library is listed only while "Show hidden" is on.
+- **Main area:** a thumbnail grid of models, for the library, collection, search or inbox you picked.
+- **Search:** model name, file names, tags, notes, source URL and designer. Filters: library, tag and file
+  type. *(default)*
+- **Model panel:** the 3D viewer, the file list, tags, notes, source URL, designer, G-code info for G-code
+  files, and actions.
+- **Model actions:** rename (renames the folder), move to another library (drag the tile onto a library in
+  the sidebar), hide, delete, open the folder in Explorer *(default)*, open in slicer.
+- **Tags:** free-form, with autocomplete from tags already used.
+
+## Preview
+
+### Thumbnails
+
+A model's cover is the first of these that exists:
+
+1. a photo in the model folder (`.jpg`, `.jpeg`, `.png`, `.webp`), the largest if there are several *(default)*;
+2. a 3MF's embedded thumbnail;
+3. a render of the largest STL, OBJ or 3MF;
+4. an embedded thumbnail from a G-code, `.f3d` or `.blend` file;
+5. a file-type icon.
+
+You can pin any image or file as the cover instead. Renders are made with three.js inside the app and cached
+by content hash, so moving or renaming a file doesn't re-render it.
+
+### The 3D viewer
+
+- three.js with its STL, OBJ and 3MF loaders, and orbit controls (rotate, zoom, pan).
+- Shows every 3D part directly in the model folder, laid out side by side. Selecting a file in the file list
+  highlights it; files in subfolders show when you select them. *(default)*
+- Shows each part's bounding box, X × Y × Z, in mm.
+- OBJ files are read as mm. When the dimensions look wrong, you set that file's unit to cm, m or inch in the
+  model panel, and the catalog keeps the choice.
+
+### G-code
+
+- The thumbnail is the largest of the slicer's embedded `; thumbnail begin … ; thumbnail end` blocks. Most
+  are PNG; some slicers write JPG or QOI, and QOI needs a decoder.
+- Info comes from the comment header and footer: estimated print time, filament used, layer height, printer
+  model and filament type. PrusaSlicer, OrcaSlicer, Bambu Studio and Cura use different keys, so the parser
+  has a table per slicer.
+- Only the first and last 1 MB of the file are read, because the PrusaSlicer family writes its settings at
+  the end. *(default)*
+- No toolpath render.
+
+## Opening in the slicer
+
+- In settings, you pick the slicer: a name and the path to its program (Bambu Studio, OrcaSlicer,
+  PrusaSlicer, Cura, or any other).
+- "Open in slicer" opens the selected file or files in it.
+- You can also drag files out of the app into the slicer or into Explorer.
+- Files the slicer saves straight into a model folder are picked up by the watcher or the next rescan.
+
+## Deleting and the trash
+
+- The store is on a network share, which has no Recycle Bin, so deleting a model moves its folder to
+  `_Trash\<Library>\<Model>` (with a `(2)` suffix if that name is taken). The catalog remembers the original
+  path and the date.
+- **Restore** puts it back in its original library, asking if the name clashes.
+- **Emptying:** on launch, models deleted more than 30 days ago are removed for good *(default)*. "Empty trash
+  now" asks first, saying it can't be undone.
+- Inbox items you recycle go to the Windows Recycle Bin instead.
+
+## Tidying up the existing store
+
+Runs when you start it, and the first run offers it when the store doesn't fit the layout.
+
+**How it proposes moves:**
+
+1. Each top-level folder is a library, except the reserved `_` folders.
+2. A model is the shallowest folder on a path that directly holds a 3D file. Everything below it stays inside
+   that model.
+3. A model folder that is already directly in a library isn't moved.
+4. A deeper model folder moves up to `<Library>\<its name>`. The folder names in between become tags,
+   lowercased. For example, `Miniatures\DnD\Monsters\Goblin\` becomes `Miniatures\Goblin\` with the tags
+   `dnd` and `monsters`.
+5. A loose 3D file directly in a library, or in an in-between folder, gets its own model folder named after
+   the file. Other files with the same name (`goblin.jpg` next to `goblin.stl`) go with it. *(default)*
+   In-between folder names become tags here too.
+6. 3D files directly in the store root go to `Unsorted\<name>\`.
+7. A top-level folder that directly holds 3D files but has no subfolders that do is probably a model, not a
+   library. It is proposed as `Unsorted\<name>\` and flagged for review.
+8. Name clashes get a `(2)` suffix, shown in the proposal.
+9. Folders left empty afterwards are removed.
+
+**Review and run:**
+
+- A before → after list, grouped by library, with the tags each model will get and a checkbox on every
+  move, all ticked. You untick what you disagree with, then run it.
+- Moves are renames on the share, with progress shown and a summary at the end.
+- Every move (from, to) is logged to `_Backup\tidy-up-YYYYMMDD-HHMMSS.csv`. *(default)*
+
+## When the store is unreachable
+
+- **v1:** the store shows "Store unavailable" with a Retry button. Inboxes keep working, but filing is
+  disabled.
+- **Later:** you can still browse and search from the catalog with cached thumbnails. Opening files, the 3D
+  viewer and moves stay disabled until the share is back.
+
+## Explorer integration
+
+- **v1:** dragging in from Explorer (see Filing).
+- **Later:** a right-click "Open in 3D Model Manager" entry for files and folders, registered per user. It
+  opens the app on that item, ready to file. If the app is already running, the running copy takes the path.
+- **Not planned:** previews inside Explorer.
+
+## Collections (later)
+
+- Named lists you order by hand. A model can be in any number of them.
+- Listed in the sidebar under the libraries. You add models by dragging them in.
+- Stored in the catalog only. Hidden models are left out while "Show hidden" is off.
+
+## Settings
+
+- Store root (a UNC path)
+- Inboxes (add, remove)
+- Slicer (name and program path)
+- Trash retention (30 days)
+- Catalog backups kept (5)
+- Rescan interval (10 minutes)
+- Ignored inbox items
+- Restore catalog from backup
+
+## Tech stack
+
+- Tauri 2, Windows only. It runs only while open: no tray icon, no autostart, no background service.
+- **Frontend:** React and TypeScript, with three.js for the viewer and the thumbnail renders (STL, OBJ and
+  3MF loaders, orbit controls).
+- **Backend (Rust):** file operations; watching (`notify`); SQLite (`rusqlite`); reading and extracting zips,
+  which also reads `.f3d` previews (`zip`); hashing (`blake3`); the Recycle Bin (`trash`); reading
+  `Zone.Identifier` streams; dragging files out (`tauri-plugin-drag`).
+
+### Drag and drop
+
+Proven in `spikes/drag-drop` (Tauri 2.12, WebView2 158, Windows 11 at 125% display scaling), with every case
+logged and confirmed by a person, and the in-app drags also checked by script:
+
+- **From Explorer:** Tauri's native file drop (`dragDropEnabled`). Its positions are physical pixels relative
+  to the webview, so the app divides them by `devicePixelRatio` and finds the library or model under the
+  cursor with `elementFromPoint`. The highlight follows the cursor, and drops land on the library or model
+  tile the person let go on.
+- **Inside the app:** pointer events with pointer capture, not HTML5 drag and drop. With the native drop on,
+  HTML5 drag and drop is broken on Windows: `dragstart` fires, but `dragover` and `drop` never reach the page.
+- **Out to Explorer or the slicer:** `tauri-plugin-drag` (`startDrag`, copy mode). Drops into an Explorer
+  folder and onto the slicer's window both work.
+- **One gesture for both:** an in-app drag that leaves the window becomes an OS drag. Pointer capture keeps
+  reporting moves up to the window's edge, and calling `startDrag` there, with the button still held, carries
+  on as an ordinary drag into Explorer or the slicer.
+- **The app's own drags come back in.** A drag-out starts over the app's own window, so the native drop
+  handler sees it as an incoming drag, carrying the store's own file paths, until it leaves the window. While
+  a drag-out is in progress the app ignores native drop events, and files from inside the store are never
+  filed from a drop.
+- **Not tried yet:** other scaling levels, a second monitor with different scaling, dragging folders or
+  several files out at once.
+
+### Other risks
+
+- **Watching an SMB share** misses events. The periodic rescan is the safety net, not an optimisation.
+- **Long paths.** Deep paths on the share can pass 260 characters, so file operations use extended-length
+  paths (`\\?\UNC\…`).
+- **Locked files.** Renaming a model folder fails while the slicer has one of its files open. The app reports
+  that and leaves the folder as it was, never half-renamed.
+
+## v1 and later
+
+**v1:**
+
+- The store: flat libraries, model folders, `Unsorted`, the hidden library and its toggle
+- Inboxes: scanning, the list, previews from inside zips, Recycle, Ignore
+- Filing: dropping on a library or a model, zip extraction, the name-clash prompt, copy → verify → remove
+- Dragging in from Explorer
+- The catalog, the hash index, watcher and rescan, re-matching after Explorer renames, the Orphaned list
+- Tags, notes, source URL and designer (typed by hand)
+- Thumbnails with the cover order and pinning; the 3D viewer with every part and its dimensions; G-code
+  thumbnail and info; embedded thumbnails for `.f3d` and `.blend`
+- Search and filters
+- Open in slicer, and dragging out
+- The trash, with restore and the 30-day emptying
+- Catalog backup and restore
+- The tidy-up
+- The "Store unavailable" state
+
+**Later:**
+
+- The inbox's "Already in store" badge
+- Source URL detection and its confirmation bar
+- The right-click "Open in 3D Model Manager" entry
+- Collections
+- Browsing while the store is unreachable
+
+**Not planned:** several users or PCs, passwords or encryption, STEP rendering, toolpath previews, a tray
+icon or background running, previews inside Explorer, `.rar` and `.7z` in the inbox. Other formats
+(`.bgcode`, `.ufp`, `.ply`, `.glb`, …) can be added later by extending the file-type table.
