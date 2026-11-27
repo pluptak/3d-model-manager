@@ -1,0 +1,72 @@
+# CLAUDE.md
+
+Guidance for Claude Code in this repository.
+
+## What this is
+
+3D Model Manager: a Windows desktop app (Tauri 2 + React + TypeScript, Rust backend) that files 3D models
+from watched inboxes (Downloads) into a store on a server share, laid out as `Library\Model\`, and lets
+you browse, search and preview them. One user, one PC.
+
+`docs/spec.md` is the design and the source of truth for behaviour. Read the section for the area you
+change (`grep -n "^##" docs/spec.md`). When a change alters behaviour, update the spec in the same commit.
+
+```
+app/                 the app
+  src/               React frontend: api.ts (typed commands), store.ts (zustand), components/
+  src-tauri/src/     Rust: commands.rs, catalog.rs (SQLite), scan.rs, layout.rs, settings.rs, paths.rs
+  scripts/           dev store generator, dev launcher, DevTools UI check
+spikes/              throwaway proofs (spikes/drag-drop); findings live in the spec
+docs/                spec.md, backlog.md
+```
+
+## Commands
+
+From the repo root; every form works in PowerShell. Rust is in `~/.cargo/bin` (the dev launcher adds it to PATH).
+
+```
+npm --prefix app install
+npm --prefix app run dev-store -- --fresh      # app/dev-data: a generated store, inbox and settings
+npm --prefix app run app                       # tauri dev against app/dev-data, DevTools on port 9223
+npm --prefix app run ui-check -- <shots-dir>   # drives the running app, checks, screenshots
+node app/scripts/ui-first-run.mjs <shots-dir>  # first-run setup (start from dev-store -- --fresh --no-settings)
+npm --prefix app run typecheck
+cargo test --manifest-path app/src-tauri/Cargo.toml
+```
+
+## Never touch the real store or catalog in development
+
+`npm --prefix app run app` sets `MM_DATA_DIR` to `app/dev-data/appdata`, so the catalog, settings and cache
+are throwaway and the store is the generated `app/dev-data/store`. Never point a dev run at the user's
+real share, and never run moves, the tidy-up or deletes against it without the user saying so.
+
+## Verification
+
+`tsc` and `cargo test` passing is not evidence the app works. After a UI or command change, run the app and
+`ui-check` (it drives the real WebView2 over DevTools and saves screenshots; look at them). Extend
+`ui-check.mjs` when you add a feature. OS-level drags (Explorer in, drag out) can't be scripted: give the
+user concrete steps.
+
+## Rules that span files
+
+- **Model identity is the catalog row id, never the path.** A vanished folder keeps its row (present = 0)
+  and its metadata until re-matched or dropped.
+- **The scanner marks models missing only after a complete walk.** A share that drops mid-scan errors out
+  first, so it never orphans the catalog (`scan::tests::unreachable_store_changes_nothing`).
+- **Only 3D files are hashed**, and only when size or modified time changed.
+- **The hidden library is filtered in SQL.** Every catalog query that lists models, tags or misfits takes
+  `include_hidden`; the frontend's `showHidden` is in-memory only and off at launch.
+- **`layout.rs` is the only place that decides** what a file kind is and which folders are reserved
+  (`_`-prefixed; `_Hidden` is the one reserved folder that is a library).
+- **Drag and drop** (spec, "Drag and drop"): Explorer drops through Tauri's native drop, hit-tested with
+  `elementFromPoint` after dividing by `devicePixelRatio`; drags inside the app use pointer events, never
+  HTML5 drag and drop (broken with the native drop on); drag-out via `tauri-plugin-drag`. Ignore native
+  drop events while the app's own drag-out is in progress, and never file a file that is already in the store.
+- **Moves from outside the store** copy, verify by hash, then delete the source; **moves inside the store**
+  are renames.
+- Settings and the catalog are written atomically (temp file + rename, SQLite WAL).
+
+## Docs
+
+- Planned work lives in `docs/backlog.md`. Delete an item when it's done; don't mark it done.
+- The spec describes the design as it is now: no dated change logs.

@@ -222,7 +222,10 @@ items: moved, not copied (copy → verify → delete the original).
 ## Browsing the store
 
 - **Sidebar:** Inboxes (with item counts), Libraries, Collections (later), Orphaned (only when not empty),
-  Trash. The hidden library is listed only while "Show hidden" is on.
+  Trash, "Doesn't fit the layout" (only when not empty), and tags with their counts. The hidden library is
+  listed only while "Show hidden" is on.
+- **Doesn't fit the layout:** loose 3D files in the store root or a library, model folders with no 3D files,
+  and grouping folders (3D files only in subfolders). Each says why; the tidy-up proposes where they go.
 - **Main area:** a thumbnail grid of models, for the library, collection, search or inbox you picked.
 - **Search:** model name, file names, tags, notes, source URL and designer. Filters: library, tag and file
   type. *(default)*

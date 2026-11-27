@@ -1,0 +1,162 @@
+// Settings (docs/spec.md, "Settings"). On first run it is the whole screen and asks only for the
+// store folder and inboxes (Downloads prefilled); afterwards it is a dialog with everything.
+
+import { useEffect, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { downloadDir } from "@tauri-apps/api/path";
+import { useApp } from "../store";
+import type { Settings } from "../api";
+import { Icon } from "./Icon";
+
+async function pickFolder(title: string): Promise<string | null> {
+  const picked = await open({ directory: true, multiple: false, title });
+  return typeof picked === "string" ? picked : null;
+}
+
+export function SettingsDialog({ firstRun = false }: { firstRun?: boolean }) {
+  const current = useApp((s) => s.settings);
+  const { saveSettings, openSettings } = useApp.getState();
+  const [draft, setDraft] = useState<Settings>(() => current!);
+  const [saving, setSaving] = useState(false);
+
+  // First run: suggest the Downloads folder as the first inbox.
+  useEffect(() => {
+    if (!firstRun || draft.inboxes.length) return;
+    downloadDir()
+      .then((dir) => setDraft((d) => (d.inboxes.length ? d : { ...d, inboxes: [dir] })))
+      .catch(() => {});
+    // Runs once on mount.
+  }, []);
+
+  const update = (patch: Partial<Settings>) => setDraft((d) => ({ ...d, ...patch }));
+
+  const submit = async () => {
+    setSaving(true);
+    await saveSettings(draft);
+    setSaving(false);
+  };
+
+  return (
+    <div className={firstRun ? "first-run" : "modal-backdrop"} onMouseDown={(e) => !firstRun && e.target === e.currentTarget && openSettings(false)}>
+      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <h2 id="settings-title">{firstRun ? "Set up 3D Model Manager" : "Settings"}</h2>
+        {firstRun && (
+          <p className="intro">
+            Pick the folder that holds your libraries, usually a shared folder on your server such as{" "}
+            <code>\\server\3d</code>. The app adds an <code>Unsorted</code> and a <code>_Hidden</code> folder there if they're
+            missing, and doesn't move anything else.
+          </p>
+        )}
+
+        <section className="field">
+          <label htmlFor="store-root">Store folder</label>
+          <div className="row">
+            <input
+              id="store-root"
+              value={draft.storeRoot ?? ""}
+              placeholder="\\server\3d"
+              onChange={(e) => update({ storeRoot: e.target.value })}
+            />
+            <button
+              className="ghost-button"
+              onClick={async () => {
+                const dir = await pickFolder("Choose the store folder");
+                if (dir) update({ storeRoot: dir });
+              }}
+            >
+              Browse…
+            </button>
+          </div>
+        </section>
+
+        <section className="field">
+          <label>Inboxes</label>
+          <p className="hint">Folders the app watches for new 3D files, such as your Downloads folder.</p>
+          <ul className="path-list">
+            {draft.inboxes.map((dir) => (
+              <li key={dir}>
+                <Icon name="folder" size={14} />
+                <span>{dir}</span>
+                <button
+                  className="icon-only"
+                  onClick={() => update({ inboxes: draft.inboxes.filter((d) => d !== dir) })}
+                  aria-label={`Remove inbox ${dir}`}
+                >
+                  <Icon name="x" size={14} />
+                </button>
+              </li>
+            ))}
+          </ul>
+          <button
+            className="ghost-button"
+            onClick={async () => {
+              const dir = await pickFolder("Add an inbox folder");
+              if (dir && !draft.inboxes.includes(dir)) update({ inboxes: [...draft.inboxes, dir] });
+            }}
+          >
+            <Icon name="plus" />
+            Add folder…
+          </button>
+        </section>
+
+        {!firstRun && (
+          <>
+            <section className="field">
+              <label htmlFor="slicer-path">Slicer</label>
+              <div className="row">
+                <input
+                  aria-label="Slicer name"
+                  className="narrow"
+                  placeholder="Name, e.g. Bambu Studio"
+                  value={draft.slicerName ?? ""}
+                  onChange={(e) => update({ slicerName: e.target.value || null })}
+                />
+                <input
+                  id="slicer-path"
+                  placeholder="Path to the slicer's .exe"
+                  value={draft.slicerPath ?? ""}
+                  onChange={(e) => update({ slicerPath: e.target.value || null })}
+                />
+                <button
+                  className="ghost-button"
+                  onClick={async () => {
+                    const picked = await open({ multiple: false, title: "Choose the slicer", filters: [{ name: "Programs", extensions: ["exe"] }] });
+                    if (typeof picked === "string") update({ slicerPath: picked });
+                  }}
+                >
+                  Browse…
+                </button>
+              </div>
+            </section>
+
+            <div className="field-row">
+              <NumberField label="Keep trash for (days)" value={draft.trashDays} min={1} onChange={(trashDays) => update({ trashDays })} />
+              <NumberField label="Catalog backups kept" value={draft.backupsKept} min={1} onChange={(backupsKept) => update({ backupsKept })} />
+              <NumberField label="Rescan every (minutes)" value={draft.rescanMinutes} min={1} onChange={(rescanMinutes) => update({ rescanMinutes })} />
+            </div>
+          </>
+        )}
+
+        <div className="dialog-actions">
+          {!firstRun && (
+            <button className="ghost-button" onClick={() => openSettings(false)}>
+              Cancel
+            </button>
+          )}
+          <button className="primary" onClick={() => void submit()} disabled={saving || !draft.storeRoot?.trim()}>
+            {firstRun ? "Start" : "Save"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function NumberField({ label, value, min, onChange }: { label: string; value: number; min: number; onChange: (n: number) => void }) {
+  return (
+    <label className="field small">
+      <span>{label}</span>
+      <input type="number" min={min} value={value} onChange={(e) => onChange(Math.max(min, Number(e.target.value) || min))} />
+    </label>
+  );
+}

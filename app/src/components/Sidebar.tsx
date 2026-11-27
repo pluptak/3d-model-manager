@@ -1,0 +1,103 @@
+// Sidebar: all models, libraries (the hidden one only while "Show hidden" is on), misfits, tags,
+// and the store's status at the bottom.
+
+import { useApp } from "../store";
+import { Icon } from "./Icon";
+
+export function Sidebar() {
+  const libraries = useApp((s) => s.libraries);
+  const view = useApp((s) => s.view);
+  const misfits = useApp((s) => s.misfits);
+  const tags = useApp((s) => s.tags);
+  const activeTag = useApp((s) => s.tag);
+  const status = useApp((s) => s.status);
+  const scan = useApp((s) => s.scan);
+  const { setView, setTag, openSettings } = useApp.getState();
+
+  const total = libraries.reduce((n, l) => n + l.modelCount, 0);
+
+  return (
+    <nav className="sidebar" aria-label="Libraries">
+      <div className="brand">
+        <Icon name="cube" size={18} />
+        <span>3D Model Manager</span>
+      </div>
+
+      <button className={`nav-item ${view.kind === "all" ? "active" : ""}`} onClick={() => setView({ kind: "all" })}>
+        <Icon name="grid" />
+        <span className="label">All models</span>
+        <span className="count">{total}</span>
+      </button>
+
+      <div className="nav-heading">Libraries</div>
+      {libraries.map((lib) => (
+        <button
+          key={lib.id}
+          data-library={lib.name}
+          className={`nav-item ${view.kind === "library" && view.id === lib.id ? "active" : ""} ${lib.hidden ? "hidden-lib" : ""}`}
+          onClick={() => setView({ kind: "library", id: lib.id })}
+        >
+          <Icon name={lib.hidden ? "eyeOff" : "library"} />
+          <span className="label">{lib.hidden ? "Hidden" : lib.name}</span>
+          <span className="count">{lib.modelCount}</span>
+        </button>
+      ))}
+
+      {misfits.length > 0 && (
+        <>
+          <div className="nav-heading">Store</div>
+          <button
+            className={`nav-item ${view.kind === "misfits" ? "active" : ""}`}
+            onClick={() => setView({ kind: "misfits" })}
+          >
+            <Icon name="alert" />
+            <span className="label">Doesn't fit the layout</span>
+            <span className="count warn">{misfits.length}</span>
+          </button>
+        </>
+      )}
+
+      {tags.length > 0 && (
+        <>
+          <div className="nav-heading">Tags</div>
+          <div className="tag-cloud">
+            {tags.map((t) => (
+              <button
+                key={t.tag}
+                className={`chip ${activeTag === t.tag ? "active" : ""}`}
+                onClick={() => setTag(activeTag === t.tag ? null : t.tag)}
+              >
+                {t.tag}
+                <span className="chip-count">{t.count}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+
+      <div className="sidebar-foot">
+        <div className={`store-state ${status?.storeReachable ? "ok" : "down"}`} title={status?.storeRoot ?? ""}>
+          <span className="dot" />
+          <span className="store-path">{status?.storeRoot}</span>
+        </div>
+        <div className="scan-line">
+          {scan
+            ? `Scanning… ${scan.models} models, ${scan.files} files${scan.hashed ? `, ${scan.hashed} hashed` : ""}`
+            : status?.storeReachable
+              ? lastScanText(status.lastScan?.finishedAt ?? null)
+              : "Store unavailable"}
+        </div>
+        <button className="ghost-button" onClick={() => openSettings(true)}>
+          <Icon name="settings" />
+          Settings
+        </button>
+      </div>
+    </nav>
+  );
+}
+
+function lastScanText(finishedAt: number | null): string {
+  if (!finishedAt) return "Not scanned yet";
+  const mins = Math.round((Date.now() / 1000 - finishedAt) / 60);
+  return mins < 1 ? "Scanned just now" : `Scanned ${mins} min ago`;
+}
