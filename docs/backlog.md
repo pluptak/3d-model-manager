@@ -3,18 +3,6 @@
 The v1 milestones still to build, in order (docs/spec.md, "v1 and later"). Each ends with the app
 running against the dev store and `ui-check` extended to cover it. Delete a milestone when it's done.
 
-## Milestone 2: inbox and filing
-
-- Inbox scan of each inbox folder's direct children: 3D files, folders with 3D files, zips with 3D files
-  (listed from inside, in memory). Skip partial downloads and files whose size is still changing.
-- Inbox view: newest first, thumbnail placeholder, name, type, size, date; zips and folders expand.
-- Recycle (Windows Recycle Bin, `trash` crate) and Ignore (remembered by path + hash; listed in settings).
-- Filing by pointer drag onto a library (new model) or a model tile (add to it), and by Explorer drop
-  (native drop, hit-tested). One model per item; zip extraction with the wrapper-folder rule; name
-  sanitising; the name-clash prompt with "do this for the remaining clashes"; per-file collisions.
-- Moves: copy → verify hash → delete source; zips to the Recycle Bin; failures roll back the partial copy.
-- Watch inbox folders while the app is open (`notify`).
-
 ## Milestone 3: previews
 
 - Thumbnail pipeline in the frontend: three.js offscreen renders of the largest mesh, photo resize, 3MF

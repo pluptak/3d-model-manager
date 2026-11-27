@@ -81,6 +81,43 @@ export type ScanFinished = { ok: boolean; report: ScanReport | null; error: stri
 
 export type MetaPatch = { notes?: string; sourceUrl?: string; designer?: string };
 
+export type InnerFile = { relPath: string; size: number; kind: FileKind };
+export type InboxItem = {
+  path: string;
+  name: string;
+  kind: "file" | "folder" | "zip";
+  size: number;
+  modified: number;
+  files: InnerFile[];
+};
+export type InboxGroup = { dir: string; name: string; reachable: boolean; items: InboxItem[] };
+export type InboxListing = { groups: InboxGroup[]; pending: number };
+
+export type Target = { type: "library"; id: number } | { type: "model"; id: number };
+export type ClashChoice = "merge" | "suffix";
+export type PlanItem = {
+  path: string;
+  name: string;
+  libraryName: string;
+  modelName: string;
+  clash: boolean;
+  error: string | null;
+};
+export type FileRequest = { path: string; target: Target; onClash: ClashChoice | null };
+export type FileOutcome = {
+  path: string;
+  ok: boolean;
+  modelId: number | null;
+  libraryName: string | null;
+  modelFolder: string | null;
+  copied: number;
+  skipped: number;
+  warning: string | null;
+  error: string | null;
+};
+export type FilingProgress = { done: number; total: number; current: string };
+export type IgnoredItem = { path: string; ignoredAt: number };
+
 export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
@@ -94,7 +131,29 @@ export const api = {
   listTags: (includeHidden: boolean) => invoke<TagCount[]>("list_tags", { includeHidden }),
   listMisfits: (includeHidden: boolean) => invoke<Misfit[]>("list_misfits", { includeHidden }),
   openInExplorer: (path: string) => invoke<void>("open_in_explorer", { path }),
+  listInbox: () => invoke<InboxListing>("list_inbox"),
+  planFiling: (paths: string[], target: Target) => invoke<PlanItem[]>("plan_filing", { paths, target }),
+  fileItems: (requests: FileRequest[]) => invoke<FileOutcome[]>("file_items", { requests }),
+  recycleItems: (paths: string[]) => invoke<void>("recycle_items", { paths }),
+  ignoreItems: (paths: string[]) => invoke<void>("ignore_items", { paths }),
+  listIgnored: () => invoke<IgnoredItem[]>("list_ignored"),
+  unignore: (path: string) => invoke<void>("unignore", { path }),
 };
+
+/** Drop targets carry data-drop="library:<id>" or "model:<id>". */
+export function parseDropTarget(value: string | null): Target | null {
+  const m = value?.match(/^(library|model):(\d+)$/);
+  return m ? { type: m[1] as "library" | "model", id: Number(m[2]) } : null;
+}
+
+export function timeAgo(ms: number): string {
+  const s = Math.max(0, (Date.now() - ms) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  const days = Math.round(s / 86400);
+  return days < 30 ? `${days} d ago` : new Date(ms).toLocaleDateString();
+}
 
 export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;

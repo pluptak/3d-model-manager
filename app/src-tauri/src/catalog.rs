@@ -67,6 +67,16 @@ CREATE TABLE scans (
 );
 "#;
 
+/// Inbox items the person chose to ignore, by path and content fingerprint (docs/spec.md, "Inboxes").
+const SCHEMA_V2: &str = r#"
+CREATE TABLE inbox_ignores (
+  path_key TEXT PRIMARY KEY,
+  path TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  ignored_at INTEGER NOT NULL
+);
+"#;
+
 const THREE_D_KINDS: &str = "('mesh','gcode','cad','source')";
 
 pub fn open(path: &Path) -> AppResult<Connection> {
@@ -100,6 +110,45 @@ fn migrate(conn: &Connection) -> AppResult<()> {
         conn.execute_batch(SCHEMA_V1)?;
         conn.pragma_update(None, "user_version", 1)?;
     }
+    if version < 2 {
+        conn.execute_batch(SCHEMA_V2)?;
+        conn.pragma_update(None, "user_version", 2)?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ignored inbox items
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IgnoredItem {
+    pub path: String,
+    pub ignored_at: i64,
+}
+
+pub fn ignore_map(conn: &Connection) -> AppResult<std::collections::HashMap<String, String>> {
+    let mut stmt = conn.prepare("SELECT path_key, fingerprint FROM inbox_ignores")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub fn add_ignore(conn: &Connection, path_key: &str, path: &str, fingerprint: &str) -> AppResult<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO inbox_ignores (path_key, path, fingerprint, ignored_at) VALUES (?1, ?2, ?3, ?4)",
+        params![path_key, path, fingerprint, now_secs()],
+    )?;
+    Ok(())
+}
+
+pub fn list_ignored(conn: &Connection) -> AppResult<Vec<IgnoredItem>> {
+    let mut stmt = conn.prepare("SELECT path, ignored_at FROM inbox_ignores ORDER BY ignored_at DESC")?;
+    let rows = stmt.query_map([], |r| Ok(IgnoredItem { path: r.get(0)?, ignored_at: r.get(1)? }))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub fn remove_ignore(conn: &Connection, path_key: &str) -> AppResult<()> {
+    conn.execute("DELETE FROM inbox_ignores WHERE path_key = ?1", [path_key])?;
     Ok(())
 }
 

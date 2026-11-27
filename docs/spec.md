@@ -145,12 +145,18 @@ A rename or move done in the app never goes through these steps: the app updates
   - a folder with a 3D file anywhere inside it;
   - a `.zip` with a 3D file anywhere inside it. Its contents are previewed from inside the zip, read in
     memory, without extracting to disk.
-- **What is skipped.** Partial downloads (`.crdownload`, `.part`, `.tmp`) and files whose size is still
-  changing are skipped; a file counts once its size has been stable for 2 seconds. *(default)* Only `.zip`
-  counts as an archive: `.rar` and `.7z` are skipped, and you extract those yourself.
-- The inbox lists everything that's there, newest first by modified time. There is no "only new" filter:
-  the backlog is work to clear.
-- Each item shows a thumbnail, name, type, size and date. Zips and folders expand to show the 3D files inside.
+- **What is skipped.** Partial downloads (`.crdownload`, `.part`, `.tmp`, …) and the placeholder Firefox
+  writes next to a `.part` file are skipped and shown as "still downloading"; the inbox looks again 2.5
+  seconds later. An item counts once it, or anything inside it, has been unmodified for 2 seconds, so a
+  folder still being extracted waits too. *(default)* A partial download untouched for 10 minutes is a
+  cancelled one and stops counting. Only `.zip` counts as an archive: `.rar` and `.7z` are skipped, and
+  you extract those yourself.
+- **The tray.** The inbox is a tray docked under the model grid, so its items can be dragged onto a library
+  in the sidebar or onto a model tile above it. The sidebar's Inbox entry shows the item count and opens
+  or closes the tray. It lists everything that's there, newest first by modified time. There is no "only
+  new" filter: the backlog is work to clear.
+- Each item shows a thumbnail, name, type, size and date. Zips and folders expand to show the 3D files
+  inside. Click selects, Ctrl+click and Shift+click select more, and dragging a selected item drags them all.
 - **Other actions besides filing:**
   - **Recycle** sends the item to the Windows Recycle Bin.
   - **Ignore** leaves it on disk but drops it from the inbox for good. It is remembered by path and hash,
@@ -202,7 +208,9 @@ With several items, the prompt offers "Do this for the remaining clashes". *(def
   copy.
 - If anything fails (the share drops, a file is locked), the partial copy is removed and the source is left
   untouched. The item stays in the inbox with the error shown.
-- A new model is indexed and its thumbnail rendered right away.
+- A new model is indexed and its thumbnail rendered right away. When a single item was filed, its model
+  opens in the panel, ready for tags and notes.
+- A scan that runs while you file never marks the just-filed model as missing.
 - Filing is disabled while the store is unreachable.
 
 ### Dragging in from Explorer
@@ -221,12 +229,13 @@ items: moved, not copied (copy → verify → delete the original).
 
 ## Browsing the store
 
-- **Sidebar:** Inboxes (with item counts), Libraries, Collections (later), Orphaned (only when not empty),
+- **Sidebar:** Inbox (with its item count; opens the tray), Libraries, Collections (later), Orphaned (only when not empty),
   Trash, "Doesn't fit the layout" (only when not empty), and tags with their counts. The hidden library is
   listed only while "Show hidden" is on.
 - **Doesn't fit the layout:** loose 3D files in the store root or a library, model folders with no 3D files,
   and grouping folders (3D files only in subfolders). Each says why; the tidy-up proposes where they go.
-- **Main area:** a thumbnail grid of models, for the library, collection, search or inbox you picked.
+- **Main area:** a thumbnail grid of models, for the library, collection or search you picked, with the
+  inbox tray under it.
 - **Search:** model name, file names, tags, notes, source URL and designer. Filters: library, tag and file
   type. *(default)*
 - **Model panel:** the 3D viewer, the file list, tags, notes, source URL, designer, G-code info for G-code

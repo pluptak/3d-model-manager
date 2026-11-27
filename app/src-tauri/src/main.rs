@@ -9,18 +9,27 @@
 mod catalog;
 mod commands;
 mod error;
+mod filing;
+mod inbox;
 mod layout;
 mod paths;
+mod recycle;
 mod scan;
 mod settings;
+mod watch;
 
 use std::sync::{atomic::AtomicBool, Arc, Mutex};
+use tauri::Manager;
 
 pub struct AppState {
     pub settings: Mutex<settings::Settings>,
-    /// The UI's connection. The scanner opens its own, so a scan never holds this lock.
+    /// The UI's connection. The scanner and filing open their own, so they never hold this lock.
     pub db: Mutex<rusqlite::Connection>,
     pub scanning: Arc<AtomicBool>,
+    /// Filing runs one batch at a time.
+    pub filing: Mutex<()>,
+    /// Models created by filing while a scan runs, so the scan doesn't mark them missing.
+    pub filed_during_scan: Arc<Mutex<Vec<i64>>>,
 }
 
 fn main() {
@@ -29,11 +38,24 @@ fn main() {
         settings::Settings::default()
     });
     let db = catalog::open(&paths::catalog_file()).expect("could not open the catalog");
+    let inboxes = settings.inboxes.clone();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_drag::init())
-        .manage(AppState { settings: Mutex::new(settings), db: Mutex::new(db), scanning: Arc::new(AtomicBool::new(false)) })
+        .manage(AppState {
+            settings: Mutex::new(settings),
+            db: Mutex::new(db),
+            scanning: Arc::new(AtomicBool::new(false)),
+            filing: Mutex::new(()),
+            filed_during_scan: Arc::new(Mutex::new(Vec::new())),
+        })
+        .setup(move |app| {
+            let watcher = watch::InboxWatcher::new(app.handle().clone());
+            watcher.watch(&inboxes);
+            app.manage(watcher);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
             commands::save_settings,
@@ -47,6 +69,13 @@ fn main() {
             commands::list_tags,
             commands::list_misfits,
             commands::open_in_explorer,
+            commands::list_inbox,
+            commands::plan_filing,
+            commands::file_items,
+            commands::recycle_items,
+            commands::ignore_items,
+            commands::list_ignored,
+            commands::unignore,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

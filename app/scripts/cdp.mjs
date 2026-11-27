@@ -78,6 +78,35 @@ export async function connect(port = 9223, urlPart = "localhost:1430") {
       if (!ok) throw new Error(`No element for ${selector}`);
       await sleep(250);
     },
+    /** Centre of the first element matching selector, in CSS pixels, or null. */
+    async center(selector) {
+      return evaluate(`(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el) return null;
+        el.scrollIntoView({ block: 'nearest' });
+        const r = el.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`);
+    },
+    /** A real pointer drag (press, move in steps, release) from one element to another. */
+    async drag(fromSelector, toSelector) {
+      const from = await this.center(fromSelector);
+      const to = await this.center(toSelector);
+      if (!from || !to) throw new Error(`drag: missing ${!from ? fromSelector : toSelector}`);
+      await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: from.x, y: from.y });
+      await send("Input.dispatchMouseEvent", { type: "mousePressed", x: from.x, y: from.y, button: "left", buttons: 1, clickCount: 1 });
+      for (let i = 1; i <= 12; i++) {
+        const x = from.x + ((to.x - from.x) * i) / 12;
+        const y = from.y + ((to.y - from.y) * i) / 12;
+        await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left", buttons: 1 });
+        await sleep(20);
+      }
+      await sleep(80);
+      const hover = await evaluate(`document.querySelector('.drop-hover')?.dataset.drop ?? null`);
+      await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: to.x, y: to.y, button: "left", buttons: 0, clickCount: 1 });
+      await sleep(300);
+      return hover;
+    },
     close: () => ws.close(),
   };
 }

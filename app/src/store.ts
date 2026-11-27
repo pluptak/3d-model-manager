@@ -3,25 +3,41 @@
 //
 // `showHidden` is deliberately in-memory only: it is off on every launch (docs/spec.md, "The hidden
 // library"), and every query passes it as includeHidden so the backend does the filtering.
+//
+// Filing (fileTo) is one flow for every source, inbox drags and Explorer drops alike: plan, ask
+// about name clashes, file, then report per item.
 
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import {
   api,
+  type ClashChoice,
+  type FileRequest,
+  type FilingProgress,
+  type InboxGroup,
   type Library,
   type Misfit,
   type ModelCard,
   type ModelDetail,
+  type PlanItem,
   type ScanFinished,
   type ScanProgress,
   type Settings,
   type Status,
   type TagCount,
+  type Target,
 } from "./api";
 
 export type View = { kind: "all" } | { kind: "library"; id: number } | { kind: "misfits" };
 
 type Toast = { id: number; text: string; tone: "info" | "error" };
+
+/** One name clash waiting for an answer; the dialog resolves it. */
+export type ClashPrompt = {
+  item: PlanItem;
+  remaining: number;
+  answer: (choice: ClashChoice | null, applyToRest: boolean) => void;
+};
 
 type AppState = {
   booted: boolean;
@@ -42,6 +58,16 @@ type AppState = {
   settingsOpen: boolean;
   toasts: Toast[];
 
+  inbox: InboxGroup[];
+  inboxPending: number;
+  inboxOpen: boolean;
+  inboxSelection: string[];
+  itemErrors: Record<string, string>;
+  filing: FilingProgress | null;
+  /** The data-drop key under the pointer during any drag (in-app or from Explorer). */
+  dropHover: string | null;
+  clash: ClashPrompt | null;
+
   boot: () => Promise<void>;
   refresh: () => Promise<void>;
   setView: (view: View) => void;
@@ -56,14 +82,22 @@ type AppState = {
   rescan: () => Promise<void>;
   openSettings: (open: boolean) => void;
   toast: (text: string, tone?: Toast["tone"]) => void;
+
+  loadInbox: () => Promise<void>;
+  toggleInbox: () => void;
+  selectInboxItem: (path: string, mode: "single" | "toggle" | "range") => void;
+  fileTo: (paths: string[], target: Target) => Promise<void>;
+  recycle: (paths: string[]) => Promise<void>;
+  ignore: (paths: string[]) => Promise<void>;
 };
 
 let toastSeq = 0;
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
+let pendingTimer: ReturnType<typeof setTimeout> | undefined;
 let refreshing = false;
 let refreshAgain = false;
 
-function errorText(e: unknown): string {
+export function errorText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
 }
 
@@ -98,6 +132,26 @@ async function loadView(get: Get, set: Set) {
   }
 }
 
+/** Asks about each clash in turn; "apply to the rest" answers the remaining ones the same way. */
+async function askClashes(clashes: PlanItem[], set: Set): Promise<Map<string, ClashChoice | null>> {
+  const answers = new Map<string, ClashChoice | null>();
+  let forRest: ClashChoice | null | undefined;
+  for (let i = 0; i < clashes.length; i++) {
+    const item = clashes[i];
+    if (forRest !== undefined) {
+      answers.set(item.path, forRest);
+      continue;
+    }
+    const [choice, applyToRest] = await new Promise<[ClashChoice | null, boolean]>((resolve) =>
+      set({ clash: { item, remaining: clashes.length - i - 1, answer: (c, rest) => resolve([c, rest]) } }),
+    );
+    answers.set(item.path, choice);
+    if (applyToRest) forRest = choice;
+  }
+  set({ clash: null });
+  return answers;
+}
+
 export const useApp = create<AppState>((set, get) => ({
   booted: false,
   settings: null,
@@ -117,6 +171,15 @@ export const useApp = create<AppState>((set, get) => ({
   settingsOpen: false,
   toasts: [],
 
+  inbox: [],
+  inboxPending: 0,
+  inboxOpen: true,
+  inboxSelection: [],
+  itemErrors: {},
+  filing: null,
+  dropHover: null,
+  clash: null,
+
   boot: async () => {
     const settings = await api.getSettings();
     set({ settings, booted: true });
@@ -135,9 +198,13 @@ export const useApp = create<AppState>((set, get) => ({
       if (!e.payload.ok) get().toast(e.payload.error ?? "The scan failed", "error");
       void get().refresh();
     });
+    await listen("inbox-changed", () => void get().loadInbox());
+    await listen<FilingProgress>("filing-progress", (e) =>
+      set({ filing: e.payload.done >= e.payload.total ? null : e.payload }),
+    );
 
     if (settings.storeRoot) {
-      await get().refresh();
+      await Promise.all([get().refresh(), get().loadInbox()]);
       try {
         await api.startScan();
       } catch (err) {
@@ -227,8 +294,8 @@ export const useApp = create<AppState>((set, get) => ({
   saveSettings: async (settings) => {
     try {
       await api.saveSettings(settings);
-      set({ settings, settingsOpen: false });
-      await get().refresh();
+      set({ settings: await api.getSettings(), settingsOpen: false });
+      await Promise.all([get().refresh(), get().loadInbox()]);
       return true;
     } catch (err) {
       get().toast(errorText(err), "error");
@@ -251,5 +318,116 @@ export const useApp = create<AppState>((set, get) => ({
     const id = ++toastSeq;
     set({ toasts: [...get().toasts, { id, text, tone }] });
     setTimeout(() => set({ toasts: get().toasts.filter((t) => t.id !== id) }), tone === "error" ? 8000 : 4000);
+  },
+
+  // ---------- inbox ----------
+
+  loadInbox: async () => {
+    try {
+      const listing = await api.listInbox();
+      const present = new Set(listing.groups.flatMap((g) => g.items.map((i) => i.path)));
+      set({
+        inbox: listing.groups,
+        inboxPending: listing.pending,
+        inboxSelection: get().inboxSelection.filter((p) => present.has(p)),
+      });
+      // Something is still downloading: look again once it has had time to settle.
+      clearTimeout(pendingTimer);
+      if (listing.pending > 0) pendingTimer = setTimeout(() => void get().loadInbox(), 2500);
+    } catch (err) {
+      get().toast(errorText(err), "error");
+    }
+  },
+
+  toggleInbox: () => set({ inboxOpen: !get().inboxOpen }),
+
+  selectInboxItem: (path, mode) => {
+    const { inboxSelection, inbox } = get();
+    if (mode === "toggle") {
+      set({ inboxSelection: inboxSelection.includes(path) ? inboxSelection.filter((p) => p !== path) : [...inboxSelection, path] });
+    } else if (mode === "range" && inboxSelection.length) {
+      const order = inbox.flatMap((g) => g.items.map((i) => i.path));
+      const a = order.indexOf(inboxSelection[inboxSelection.length - 1]);
+      const b = order.indexOf(path);
+      const [from, to] = a < b ? [a, b] : [b, a];
+      set({ inboxSelection: Array.from(new Set([...inboxSelection, ...order.slice(from, to + 1)])) });
+    } else {
+      set({ inboxSelection: [path] });
+    }
+  },
+
+  fileTo: async (paths, target) => {
+    const { status, toast } = get();
+    if (!status?.storeReachable) {
+      toast("The store is unavailable, so nothing can be filed right now", "error");
+      return;
+    }
+    if (get().filing) {
+      toast("Still filing the last drop; try again in a moment");
+      return;
+    }
+    let plan: PlanItem[];
+    try {
+      plan = await api.planFiling(paths, target);
+    } catch (err) {
+      toast(errorText(err), "error");
+      return;
+    }
+    const refused = plan.filter((p) => p.error);
+    for (const p of refused) toast(`${p.name}: ${p.error}`, "error");
+
+    const fileable = plan.filter((p) => !p.error);
+    const answers = await askClashes(fileable.filter((p) => p.clash), set);
+    const requests: FileRequest[] = fileable
+      .filter((p) => !p.clash || answers.get(p.path))
+      .map((p) => ({ path: p.path, target, onClash: p.clash ? (answers.get(p.path) ?? null) : null }));
+    if (!requests.length) return;
+
+    set({ filing: { done: 0, total: requests.length, current: "" } });
+    try {
+      const outcomes = await api.fileItems(requests);
+      const errors = { ...get().itemErrors };
+      const filed = outcomes.filter((o) => o.ok);
+      for (const o of outcomes) {
+        if (o.ok) delete errors[o.path];
+        else errors[o.path] = o.error ?? "Couldn't file this";
+        if (o.warning) toast(o.warning, "error");
+      }
+      set({ itemErrors: errors });
+      const failed = outcomes.filter((o) => !o.ok);
+      if (failed.length) toast(`Couldn't file ${failed.length === 1 ? failed[0].path.split(/[\\/]/).pop() : `${failed.length} items`}: ${failed[0].error}`, "error");
+      if (filed.length === 1) {
+        const o = filed[0];
+        toast(`Filed into ${o.libraryName === "_Hidden" ? "Hidden" : o.libraryName} as “${o.modelFolder}”${o.skipped ? ` (${o.skipped} identical skipped)` : ""}`);
+      } else if (filed.length > 1) {
+        toast(`Filed ${filed.length} items`);
+      }
+      await Promise.all([get().refresh(), get().loadInbox()]);
+      if (filed.length === 1 && filed[0].modelId !== null) void get().select(filed[0].modelId);
+    } catch (err) {
+      toast(errorText(err), "error");
+    } finally {
+      set({ filing: null });
+    }
+  },
+
+  recycle: async (paths) => {
+    try {
+      await api.recycleItems(paths);
+      get().toast(paths.length === 1 ? "Moved to the Recycle Bin" : `Moved ${paths.length} items to the Recycle Bin`);
+    } catch (err) {
+      get().toast(errorText(err), "error");
+    }
+    await get().loadInbox();
+  },
+
+  ignore: async (paths) => {
+    try {
+      await api.ignoreItems(paths);
+      get().toast(paths.length === 1 ? "Ignored. Settings lists ignored items." : `Ignored ${paths.length} items`);
+    } catch (err) {
+      get().toast(errorText(err), "error");
+    }
+    await get().loadInbox();
   },
 }));

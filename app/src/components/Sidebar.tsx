@@ -12,9 +12,13 @@ export function Sidebar() {
   const activeTag = useApp((s) => s.tag);
   const status = useApp((s) => s.status);
   const scan = useApp((s) => s.scan);
-  const { setView, setTag, openSettings } = useApp.getState();
+  const inbox = useApp((s) => s.inbox);
+  const inboxOpen = useApp((s) => s.inboxOpen);
+  const dropHover = useApp((s) => s.dropHover);
+  const { setView, setTag, openSettings, toggleInbox } = useApp.getState();
 
   const total = libraries.reduce((n, l) => n + l.modelCount, 0);
+  const inboxCount = inbox.reduce((n, g) => n + g.items.length, 0);
 
   return (
     <nav className="sidebar" aria-label="Libraries">
@@ -28,13 +32,19 @@ export function Sidebar() {
         <span className="label">All models</span>
         <span className="count">{total}</span>
       </button>
+      <button className={`nav-item ${inboxOpen ? "toggled" : ""}`} onClick={toggleInbox} aria-pressed={inboxOpen} data-nav="inbox">
+        <Icon name="inbox" />
+        <span className="label">Inbox</span>
+        <span className={`count ${inboxCount ? "accent" : ""}`}>{inboxCount}</span>
+      </button>
 
       <div className="nav-heading">Libraries</div>
       {libraries.map((lib) => (
         <button
           key={lib.id}
           data-library={lib.name}
-          className={`nav-item ${view.kind === "library" && view.id === lib.id ? "active" : ""} ${lib.hidden ? "hidden-lib" : ""}`}
+          data-drop={`library:${lib.id}`}
+          className={`nav-item ${view.kind === "library" && view.id === lib.id ? "active" : ""} ${lib.hidden ? "hidden-lib" : ""} ${dropHover === `library:${lib.id}` ? "drop-hover" : ""}`}
           onClick={() => setView({ kind: "library", id: lib.id })}
         >
           <Icon name={lib.hidden ? "eyeOff" : "library"} />

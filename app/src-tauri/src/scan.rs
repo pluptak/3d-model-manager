@@ -65,7 +65,29 @@ fn mtime_ms(meta: &fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
-pub fn scan(conn: &mut Connection, root: &Path, mut on_progress: impl FnMut(&Progress)) -> AppResult<ScanReport> {
+#[cfg(test)]
+pub fn scan(conn: &mut Connection, root: &Path, on_progress: impl FnMut(&Progress)) -> AppResult<ScanReport> {
+    scan_keeping(conn, root, on_progress, Vec::new)
+}
+
+/// Indexes one model folder right away, e.g. just after filing into it. Returns the model id.
+pub fn index_model(conn: &mut Connection, root: &Path, library_name: &str, folder: &str) -> AppResult<i64> {
+    let library_id: i64 = conn.query_row("SELECT id FROM libraries WHERE name = ?1", [library_name], |r| r.get(0))?;
+    let model_id = upsert_model(conn, library_id, folder, now_secs())?;
+    let mut progress = Progress::default();
+    let files = read_model_folder(conn, model_id, &root.join(library_name).join(folder), &mut progress, &mut |_: &Progress| {})?;
+    write_model(conn, model_id, &files)?;
+    Ok(model_id)
+}
+
+/// A full scan. `keep` is asked at the end for models created meanwhile (by filing): the walk may
+/// have passed their library before they existed, and they must not be marked missing.
+pub fn scan_keeping(
+    conn: &mut Connection,
+    root: &Path,
+    mut on_progress: impl FnMut(&Progress),
+    keep: impl Fn() -> Vec<i64>,
+) -> AppResult<ScanReport> {
     let started = Instant::now();
     let now = now_secs();
     let root_meta = fs::metadata(root).map_err(|e| msg(format!("Store unavailable: {} ({e})", root.display())))?;
@@ -78,7 +100,7 @@ pub fn scan(conn: &mut Connection, root: &Path, mut on_progress: impl FnMut(&Pro
     )?;
     let scan_id = conn.last_insert_rowid();
 
-    let result = scan_inner(conn, root, now, started, &mut on_progress);
+    let result = scan_inner(conn, root, now, started, &mut on_progress, &keep);
     let finished = now_secs();
     match &result {
         Ok(r) => conn.execute(
@@ -99,6 +121,7 @@ fn scan_inner(
     now: i64,
     started: Instant,
     on_progress: &mut impl FnMut(&Progress),
+    keep: &impl Fn() -> Vec<i64>,
 ) -> AppResult<ScanReport> {
     let mut progress = Progress::default();
     let mut report = ScanReport::default();
@@ -167,7 +190,9 @@ fn scan_inner(
         }
     }
 
-    // The walk completed: anything not seen is missing, and the misfit list is replaced.
+    // The walk completed: anything not seen (or filed meanwhile) is missing, and the misfit list
+    // is replaced.
+    seen_models.extend(keep());
     let tx = conn.transaction()?;
     tx.execute(
         "UPDATE libraries SET present = 0 WHERE id NOT IN (SELECT value FROM json_each(?1))",

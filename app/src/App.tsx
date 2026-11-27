@@ -1,13 +1,17 @@
-// The app shell: first-run setup until a store folder is set, then sidebar | toolbar + grid | panel.
+// The app shell: first-run setup until a store folder is set, then
+// sidebar | toolbar + grid + inbox tray | panel.
 
 import { useEffect } from "react";
 import { useApp } from "./store";
+import { listenForExplorerDrops } from "./drag";
 import { Sidebar } from "./components/Sidebar";
 import { Toolbar } from "./components/Toolbar";
 import { ModelGrid } from "./components/ModelGrid";
 import { ModelPanel } from "./components/ModelPanel";
 import { MisfitsView } from "./components/MisfitsView";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { InboxTray } from "./components/InboxTray";
+import { ClashDialog } from "./components/ClashDialog";
 import { Toasts } from "./components/Toasts";
 
 export default function App() {
@@ -16,9 +20,17 @@ export default function App() {
   const view = useApp((s) => s.view);
   const settingsOpen = useApp((s) => s.settingsOpen);
   const selectedId = useApp((s) => s.selectedId);
+  const inboxOpen = useApp((s) => s.inboxOpen);
 
   useEffect(() => {
     void useApp.getState().boot();
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    void listenForExplorerDrops().then((fn) => (cancelled ? fn() : (unlisten = fn)));
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
   }, []);
 
   if (!booted || !settings) return <div className="splash" />;
@@ -38,10 +50,13 @@ export default function App() {
       <main className="main">
         <Toolbar />
         {view.kind === "misfits" ? <MisfitsView /> : <ModelGrid />}
+        {inboxOpen && <InboxTray />}
       </main>
       {selectedId !== null && <ModelPanel />}
       {settingsOpen && <SettingsDialog />}
+      <ClashDialog />
       <Toasts />
+      <div id="drag-ghost" className="drag-ghost" />
     </div>
   );
 }

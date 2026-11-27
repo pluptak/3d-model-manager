@@ -4,8 +4,8 @@
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { downloadDir } from "@tauri-apps/api/path";
-import { useApp } from "../store";
-import type { Settings } from "../api";
+import { errorText, useApp } from "../store";
+import { api, type IgnoredItem, type Settings } from "../api";
 import { Icon } from "./Icon";
 
 async function pickFolder(title: string): Promise<string | null> {
@@ -134,6 +134,8 @@ export function SettingsDialog({ firstRun = false }: { firstRun?: boolean }) {
               <NumberField label="Catalog backups kept" value={draft.backupsKept} min={1} onChange={(backupsKept) => update({ backupsKept })} />
               <NumberField label="Rescan every (minutes)" value={draft.rescanMinutes} min={1} onChange={(rescanMinutes) => update({ rescanMinutes })} />
             </div>
+
+            <IgnoredList />
           </>
         )}
 
@@ -149,6 +151,50 @@ export function SettingsDialog({ firstRun = false }: { firstRun?: boolean }) {
         </div>
       </div>
     </div>
+  );
+}
+
+/** Inbox items hidden with Ignore; un-ignoring takes effect straight away. */
+function IgnoredList() {
+  const [items, setItems] = useState<IgnoredItem[] | null>(null);
+  const { toast } = useApp.getState();
+  const load = () =>
+    api
+      .listIgnored()
+      .then(setItems)
+      .catch((e) => toast(errorText(e), "error"));
+  useEffect(() => {
+    void load();
+    // Loads once when the dialog opens.
+  }, []);
+
+  return (
+    <section className="field">
+      <label>Ignored inbox items</label>
+      {items === null ? null : items.length === 0 ? (
+        <p className="hint">Nothing ignored. Ignore hides an inbox item but leaves it on disk.</p>
+      ) : (
+        <ul className="path-list">
+          {items.map((it) => (
+            <li key={it.path}>
+              <Icon name="eyeOff" size={14} />
+              <span title={it.path}>{it.path}</span>
+              <button
+                className="ghost-button small"
+                onClick={() =>
+                  api
+                    .unignore(it.path)
+                    .then(load)
+                    .catch((e) => toast(errorText(e), "error"))
+                }
+              >
+                Un-ignore
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 

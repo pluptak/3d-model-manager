@@ -15,6 +15,7 @@ export function ModelGrid() {
   const tag = useApp((s) => s.tag);
   const kind = useApp((s) => s.kind);
   const scan = useApp((s) => s.scan);
+  const dropHover = useApp((s) => s.dropHover);
   const { select } = useApp.getState();
 
   if (models.length === 0) {
@@ -28,7 +29,7 @@ export function ModelGrid() {
             : filtered
               ? "No models match these filters."
               : view.kind === "library"
-                ? "This library is empty. Drop models here once filing arrives."
+                ? "This library is empty. Drag inbox items onto it in the sidebar to file them here."
                 : "No models in the store yet."}
         </p>
       </div>
@@ -38,16 +39,41 @@ export function ModelGrid() {
   return (
     <div className="grid" role="list">
       {models.map((m) => (
-        <Tile key={m.id} model={m} selected={m.id === selectedId} showLibrary={view.kind !== "library"} onSelect={() => void select(m.id)} />
+        <Tile
+          key={m.id}
+          model={m}
+          selected={m.id === selectedId}
+          dropHover={dropHover === `model:${m.id}`}
+          showLibrary={view.kind !== "library"}
+          onSelect={() => void select(m.id)}
+        />
       ))}
     </div>
   );
 }
 
-function Tile({ model, selected, showLibrary, onSelect }: { model: ModelCard; selected: boolean; showLibrary: boolean; onSelect: () => void }) {
+function Tile({
+  model,
+  selected,
+  dropHover,
+  showLibrary,
+  onSelect,
+}: {
+  model: ModelCard;
+  selected: boolean;
+  dropHover: boolean;
+  showLibrary: boolean;
+  onSelect: () => void;
+}) {
   const extras = model.kinds.filter((k) => k !== "mesh" && k !== "other");
   return (
-    <button role="listitem" className={`tile ${selected ? "selected" : ""}`} onClick={onSelect} data-model={model.folder}>
+    <button
+      role="listitem"
+      className={`tile ${selected ? "selected" : ""} ${dropHover ? "drop-hover" : ""}`}
+      onClick={onSelect}
+      data-model={model.folder}
+      data-drop={`model:${model.id}`}
+    >
       <div className="thumb placeholder" style={{ ["--hue" as string]: hue(model.folder) }}>
         <Icon name="cube" size={34} />
         {model.issue && (

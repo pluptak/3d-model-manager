@@ -37,7 +37,8 @@ cargo test --manifest-path app/src-tauri/Cargo.toml
 ## Never touch the real store or catalog in development
 
 `npm --prefix app run app` sets `MM_DATA_DIR` to `app/dev-data/appdata`, so the catalog, settings and cache
-are throwaway and the store is the generated `app/dev-data/store`. Never point a dev run at the user's
+are throwaway and the store is the generated `app/dev-data/store`; `MM_RECYCLE_DIR` sends recycled files to
+`app/dev-data/recycle` instead of the real Recycle Bin. Never point a dev run at the user's
 real share, and never run moves, the tidy-up or deletes against it without the user saying so.
 
 ## Verification
@@ -63,7 +64,8 @@ user concrete steps.
   HTML5 drag and drop (broken with the native drop on); drag-out via `tauri-plugin-drag`. Ignore native
   drop events while the app's own drag-out is in progress, and never file a file that is already in the store.
 - **Moves from outside the store** copy, verify by hash, then delete the source; **moves inside the store**
-  are renames.
+  are renames. Filing writes only new files (`create_new`) and rolls back exactly what it created on any
+  failure (`filing.rs`; its tests hold this).
 - Settings and the catalog are written atomically (temp file + rename, SQLite WAL).
 
 ## Docs
