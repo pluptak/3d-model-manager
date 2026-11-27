@@ -13,6 +13,7 @@ mod filing;
 mod gcode;
 mod inbox;
 mod layout;
+mod ops;
 mod paths;
 mod preview;
 mod recycle;
@@ -41,6 +42,7 @@ fn main() {
     });
     let db = catalog::open(&paths::catalog_file()).expect("could not open the catalog");
     let inboxes = settings.inboxes.clone();
+    let trash = (settings.store_root.clone(), settings.trash_days);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -60,6 +62,27 @@ fn main() {
             let thumbs = preview::thumbs_dir();
             std::fs::create_dir_all(&thumbs)?;
             app.asset_protocol_scope().allow_directory(&thumbs, false)?;
+
+            // On launch, models trashed more than `trash_days` ago are removed for good
+            // (docs/spec.md, "Deleting and the trash").
+            if let (Some(root), days) = trash.clone() {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    let root = std::path::PathBuf::from(root);
+                    if !root.is_dir() {
+                        return;
+                    }
+                    let result = catalog::open(&paths::catalog_file())
+                        .and_then(|conn| ops::empty_trash(&conn, &root, Some(days as i64 * 86400), true));
+                    match result {
+                        Ok(n) if n > 0 => {
+                            let _ = tauri::Emitter::emit(&handle, "catalog-changed", ());
+                        }
+                        Ok(_) => {}
+                        Err(e) => eprintln!("trash: auto-empty failed: {e}"),
+                    }
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -90,6 +113,19 @@ fn main() {
             commands::save_thumbnail,
             commands::set_cover,
             commands::set_file_unit,
+            commands::create_library,
+            commands::rename_library,
+            commands::delete_library,
+            commands::rename_model,
+            commands::move_model,
+            commands::hide_model,
+            commands::trash_model,
+            commands::list_trash,
+            commands::restore_model,
+            commands::empty_trash,
+            commands::open_in_slicer,
+            commands::model_file_paths,
+            commands::drag_icon,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

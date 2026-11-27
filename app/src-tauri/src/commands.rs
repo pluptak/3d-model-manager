@@ -8,6 +8,7 @@ use crate::filing::{self, FileOutcome, FileRequest, PlanItem, Target};
 use crate::gcode::{self, GcodeInfo};
 use crate::inbox::{self, InboxItem};
 use crate::layout;
+use crate::ops::{self, MoveOutcome, TrashItem};
 use crate::preview::{self, FileInfo, Loc, ReadSeek, Source, ThumbPlan};
 use tauri::ipc::Response;
 use crate::recycle::recycle;
@@ -433,6 +434,118 @@ pub fn set_cover(state: State<'_, AppState>, model_id: i64, rel: Option<String>)
 #[tauri::command]
 pub fn set_file_unit(state: State<'_, AppState>, model_id: i64, rel: String, unit: Option<String>) -> AppResult<()> {
     catalog::set_file_unit(&state.db.lock().unwrap(), model_id, &rel, unit.as_deref())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Store operations (ops.rs)
+
+/// Marks a model as changed by an operation, so a scan running meanwhile doesn't mark it missing.
+fn touch(state: &AppState, id: i64) {
+    state.filed_during_scan.lock().unwrap().push(id);
+}
+
+#[tauri::command]
+pub fn create_library(state: State<'_, AppState>, name: String) -> AppResult<i64> {
+    let root = store_root(&state)?;
+    ops::create_library(&state.db.lock().unwrap(), Path::new(&root), &name)
+}
+
+#[tauri::command]
+pub fn rename_library(state: State<'_, AppState>, id: i64, name: String) -> AppResult<String> {
+    let root = store_root(&state)?;
+    ops::rename_library(&mut state.db.lock().unwrap(), Path::new(&root), id, &name)
+}
+
+#[tauri::command]
+pub fn delete_library(state: State<'_, AppState>, id: i64) -> AppResult<()> {
+    let root = store_root(&state)?;
+    ops::delete_library(&state.db.lock().unwrap(), Path::new(&root), id)
+}
+
+#[tauri::command]
+pub fn rename_model(state: State<'_, AppState>, id: i64, name: String) -> AppResult<String> {
+    let root = store_root(&state)?;
+    touch(&state, id);
+    ops::rename_model(&state.db.lock().unwrap(), Path::new(&root), id, &name)
+}
+
+#[tauri::command]
+pub fn move_model(state: State<'_, AppState>, id: i64, library_id: i64, suffix: bool) -> AppResult<MoveOutcome> {
+    let root = store_root(&state)?;
+    touch(&state, id);
+    ops::move_model(&state.db.lock().unwrap(), Path::new(&root), id, library_id, suffix)
+}
+
+#[tauri::command]
+pub fn hide_model(state: State<'_, AppState>, id: i64) -> AppResult<MoveOutcome> {
+    let root = store_root(&state)?;
+    touch(&state, id);
+    ops::hide_model(&state.db.lock().unwrap(), Path::new(&root), id)
+}
+
+#[tauri::command]
+pub fn trash_model(state: State<'_, AppState>, id: i64) -> AppResult<()> {
+    let root = store_root(&state)?;
+    ops::trash_model(&state.db.lock().unwrap(), Path::new(&root), id)
+}
+
+#[tauri::command]
+pub fn list_trash(state: State<'_, AppState>, include_hidden: bool) -> AppResult<Vec<TrashItem>> {
+    ops::list_trash(&state.db.lock().unwrap(), include_hidden)
+}
+
+#[tauri::command]
+pub fn restore_model(state: State<'_, AppState>, id: i64, suffix: bool) -> AppResult<MoveOutcome> {
+    let root = store_root(&state)?;
+    touch(&state, id);
+    ops::restore_model(&state.db.lock().unwrap(), Path::new(&root), id, suffix)
+}
+
+/// "Empty trash now": everything in the trash that is visible right now.
+#[tauri::command]
+pub fn empty_trash(state: State<'_, AppState>, include_hidden: bool) -> AppResult<usize> {
+    let root = store_root(&state)?;
+    ops::empty_trash(&state.db.lock().unwrap(), Path::new(&root), None, include_hidden)
+}
+
+/// Opens the given files of a model (or its default set) in the slicer chosen in settings.
+#[tauri::command]
+pub fn open_in_slicer(state: State<'_, AppState>, model_id: i64, rels: Vec<String>) -> AppResult<()> {
+    let (root, slicer) = {
+        let s = state.settings.lock().unwrap();
+        (s.store_root.clone().ok_or_else(|| msg("No store folder is set"))?, s.slicer_path.clone())
+    };
+    let slicer = slicer.filter(|p| !p.trim().is_empty()).ok_or_else(|| msg("Choose your slicer in Settings first"))?;
+    if !Path::new(&slicer).is_file() {
+        return Err(msg(format!("The slicer isn't at {slicer} any more; check Settings")));
+    }
+    let paths = ops::model_file_paths(&state.db.lock().unwrap(), Path::new(&root), model_id, &rels)?;
+    if paths.is_empty() {
+        return Err(msg("This model has no 3D files to open"));
+    }
+    std::process::Command::new(&slicer).args(&paths).spawn().map_err(|e| msg(format!("Couldn't start the slicer: {e}")))?;
+    Ok(())
+}
+
+/// Absolute paths to drag out of the app: the given files of a model, or its default set.
+#[tauri::command]
+pub fn model_file_paths(state: State<'_, AppState>, model_id: i64, rels: Vec<String>) -> AppResult<Vec<String>> {
+    let root = store_root(&state)?;
+    Ok(ops::model_file_paths(&state.db.lock().unwrap(), Path::new(&root), model_id, &rels)?
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect())
+}
+
+/// The picture Windows shows under the cursor while dragging files out.
+#[tauri::command]
+pub fn drag_icon() -> AppResult<String> {
+    let path = paths::cache_dir().join("drag-icon.png");
+    if !path.exists() {
+        std::fs::create_dir_all(paths::cache_dir())?;
+        std::fs::write(&path, include_bytes!("../icons/128x128.png"))?;
+    }
+    Ok(path.to_string_lossy().into_owned())
 }
 
 /// Opens a folder in Explorer. Only paths inside the store root are allowed.

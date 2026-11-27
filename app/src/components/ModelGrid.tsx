@@ -3,8 +3,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "../store";
-import type { ModelCard } from "../api";
+import { api, parseDropTarget, type ModelCard } from "../api";
 import { observeVisible, useThumb } from "../preview/thumbs";
+import { consumeDragClick, startPointerDrag } from "../drag";
+import { modelMenu } from "../modelMenu";
 import { Icon } from "./Icon";
 
 const KIND_LABEL: Record<string, string> = { gcode: "G-code", cad: "CAD", source: "Source", image: "Photo" };
@@ -72,13 +74,30 @@ function Tile({
   const [visible, setVisible] = useState(false);
   useEffect(() => (ref.current ? observeVisible(ref.current, () => setVisible(true)) : undefined), []);
   const url = useThumb({ kind: "model", id: model.id, key: model.thumbKey }, visible);
+  const hidden = model.libraryName === "_Hidden";
 
   return (
     <button
       ref={ref}
       role="listitem"
       className={`tile ${selected ? "selected" : ""} ${dropHover ? "drop-hover" : ""}`}
-      onClick={onSelect}
+      onClick={() => !consumeDragClick() && onSelect()}
+      // Drag onto a library to move the model there; out of the window to drag its files out.
+      onPointerDown={(e) =>
+        startPointerDrag(e, {
+          label: model.folder,
+          accepts: (key) => key.startsWith("library:") && key !== `library:${model.libraryId}`,
+          onDrop: (key) => {
+            const target = parseDropTarget(key);
+            if (target?.type === "library") void useApp.getState().moveModel(model.id, target.id);
+          },
+          dragOut: () => api.modelFilePaths(model.id, []),
+        })
+      }
+      onContextMenu={(e) => {
+        e.preventDefault();
+        useApp.getState().openMenu(e.clientX, e.clientY, modelMenu({ id: model.id, folder: model.folder, libraryId: model.libraryId, hidden }));
+      }}
       data-model={model.folder}
       data-drop={`model:${model.id}`}
     >

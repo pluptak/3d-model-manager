@@ -3,17 +3,11 @@
 The v1 milestones still to build, in order (docs/spec.md, "v1 and later"). Each ends with the app
 running against the dev store and `ui-check` extended to cover it. Delete a milestone when it's done.
 
-## Milestone 4: store operations
-
-- Libraries: create, rename, delete (empty only).
-- Models: rename, move between libraries (drag tile onto a library), Hide, delete to `_Trash`.
-- Trash view: restore (clash prompt), empty now, auto-empty after `trashDays` on launch.
-- Open in slicer, drag out (handle and hand-off at the window edge), ignoring the app's own drags coming back in.
-
 ## Milestone 5: keeping in step
 
 - Store watcher plus periodic rescan every `rescanMinutes`.
-- Re-matching renamed or moved folders by 3D-file hash set; the Orphaned list (reattach / drop).
+- Re-matching renamed or moved folders by 3D-file hash set; the Orphaned list (reattach / drop). Trashed
+  models (`trash_path` set) are neither missing nor orphans.
 - Catalog backup to `_Backup` on close (keep `backupsKept`), restore from backup in settings and on first run.
 - "Store unavailable" state with Retry; filing disabled while unreachable.
 

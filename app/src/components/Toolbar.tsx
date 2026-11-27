@@ -40,16 +40,25 @@ export function Toolbar() {
 
   const library = view.kind === "library" ? libraries.find((l) => l.id === view.id) : undefined;
   const title =
-    view.kind === "misfits" ? "Doesn't fit the layout" : library ? (library.hidden ? "Hidden" : library.name) : "All models";
+    view.kind === "misfits"
+      ? "Doesn't fit the layout"
+      : view.kind === "trash"
+        ? "Trash"
+        : library
+          ? library.hidden
+            ? "Hidden"
+            : library.name
+          : "All models";
+  const browsing = view.kind === "all" || view.kind === "library";
 
   return (
     <header className="toolbar">
       <div className="toolbar-title">
         <h1>{title}</h1>
-        {view.kind !== "misfits" && <span className="subtle">{models.length} models</span>}
+        {browsing && <span className="subtle">{models.length} models</span>}
       </div>
 
-      {view.kind !== "misfits" && (
+      {browsing && (
         <>
           <label className="search">
             <Icon name="search" />

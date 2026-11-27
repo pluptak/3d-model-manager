@@ -26,11 +26,32 @@ import {
   type Status,
   type TagCount,
   type Target,
+  type TrashItem,
+  libraryLabel,
 } from "./api";
 
-export type View = { kind: "all" } | { kind: "library"; id: number } | { kind: "misfits" };
+export type View = { kind: "all" } | { kind: "library"; id: number } | { kind: "misfits" } | { kind: "trash" };
 
-type Toast = { id: number; text: string; tone: "info" | "error" };
+type Toast = { id: number; text: string; tone: "info" | "error"; action?: { label: string; run: () => void } };
+
+/** A confirmation or a one-line prompt; resolves to the typed text, true, or null when cancelled. */
+export type DialogSpec = {
+  title: string;
+  body?: string;
+  input?: string;
+  confirmLabel: string;
+  danger?: boolean;
+};
+type DialogState = DialogSpec & { resolve: (value: string | true | null) => void };
+
+export type MenuItem = {
+  label: string;
+  onSelect?: () => void;
+  submenu?: MenuItem[];
+  danger?: boolean;
+  disabled?: boolean;
+};
+type MenuState = { x: number; y: number; items: MenuItem[] };
 
 /** One name clash waiting for an answer; the dialog resolves it. */
 export type ClashPrompt = {
@@ -67,6 +88,9 @@ type AppState = {
   /** The data-drop key under the pointer during any drag (in-app or from Explorer). */
   dropHover: string | null;
   clash: ClashPrompt | null;
+  trash: TrashItem[];
+  dialog: DialogState | null;
+  menu: MenuState | null;
 
   boot: () => Promise<void>;
   refresh: () => Promise<void>;
@@ -83,7 +107,21 @@ type AppState = {
   saveSettings: (settings: Settings) => Promise<boolean>;
   rescan: () => Promise<void>;
   openSettings: (open: boolean) => void;
-  toast: (text: string, tone?: Toast["tone"]) => void;
+  toast: (text: string, tone?: Toast["tone"], action?: Toast["action"]) => void;
+  ask: (spec: DialogSpec) => Promise<string | true | null>;
+  openMenu: (x: number, y: number, items: MenuItem[]) => void;
+  closeMenu: () => void;
+
+  createLibrary: () => Promise<void>;
+  renameLibrary: (id: number, current: string) => Promise<void>;
+  deleteLibrary: (id: number, name: string) => Promise<void>;
+  renameModel: (id: number, current: string) => Promise<void>;
+  moveModel: (id: number, libraryId: number) => Promise<void>;
+  hideModel: (id: number) => Promise<void>;
+  trashModel: (id: number, folder: string) => Promise<void>;
+  restoreModel: (id: number) => Promise<void>;
+  emptyTrash: () => Promise<void>;
+  openInSlicer: (modelId: number, rels: string[]) => Promise<void>;
 
   loadInbox: () => Promise<void>;
   toggleInbox: () => void;
@@ -109,7 +147,7 @@ type Set = (partial: Partial<AppState>) => void;
 async function loadView(get: Get, set: Set) {
   try {
     const { view, search, tag, kind, showHidden, selectedId } = get();
-    const [status, libraries, models, tags, misfits] = await Promise.all([
+    const [status, libraries, models, tags, misfits, trash] = await Promise.all([
       api.getStatus(),
       api.listLibraries(showHidden),
       api.listModels({
@@ -121,8 +159,9 @@ async function loadView(get: Get, set: Set) {
       }),
       api.listTags(showHidden),
       api.listMisfits(showHidden),
+      api.listTrash(showHidden),
     ]);
-    set({ status, libraries, models, tags, misfits });
+    set({ status, libraries, models, tags, misfits, trash });
     // A library can vanish (rescan, hidden toggle): fall back to all models.
     if (view.kind === "library" && !libraries.some((l) => l.id === view.id)) set({ view: { kind: "all" } });
     if (selectedId !== null) {
@@ -181,6 +220,9 @@ export const useApp = create<AppState>((set, get) => ({
   filing: null,
   dropHover: null,
   clash: null,
+  trash: [],
+  dialog: null,
+  menu: null,
 
   boot: async () => {
     const settings = await api.getSettings();
@@ -201,6 +243,8 @@ export const useApp = create<AppState>((set, get) => ({
       void get().refresh();
     });
     await listen("inbox-changed", () => void get().loadInbox());
+    // e.g. the trash emptied itself at launch
+    await listen("catalog-changed", () => void get().refresh());
     await listen<FilingProgress>("filing-progress", (e) =>
       set({ filing: e.payload.done >= e.payload.total ? null : e.payload }),
     );
@@ -341,10 +385,165 @@ export const useApp = create<AppState>((set, get) => ({
 
   openSettings: (open) => set({ settingsOpen: open }),
 
-  toast: (text, tone = "info") => {
+  toast: (text, tone = "info", action) => {
     const id = ++toastSeq;
-    set({ toasts: [...get().toasts, { id, text, tone }] });
-    setTimeout(() => set({ toasts: get().toasts.filter((t) => t.id !== id) }), tone === "error" ? 8000 : 4000);
+    // At most four at once: a burst of actions shouldn't bury the panel.
+    set({ toasts: [...get().toasts, { id, text, tone, action }].slice(-4) });
+    setTimeout(() => set({ toasts: get().toasts.filter((t) => t.id !== id) }), tone === "error" || action ? 8000 : 4000);
+  },
+
+  ask: (spec) =>
+    new Promise((resolve) =>
+      set({
+        dialog: {
+          ...spec,
+          resolve: (value) => {
+            set({ dialog: null });
+            resolve(value);
+          },
+        },
+      }),
+    ),
+
+  openMenu: (x, y, items) => set({ menu: { x, y, items } }),
+  closeMenu: () => set({ menu: null }),
+
+  // ---------- store operations ----------
+
+  createLibrary: async () => {
+    const name = await get().ask({ title: "New library", body: "A new top-level folder in the store.", input: "", confirmLabel: "Create" });
+    if (typeof name !== "string" || !name.trim()) return;
+    try {
+      const id = await api.createLibrary(name);
+      await get().refresh();
+      get().setView({ kind: "library", id });
+    } catch (err) {
+      get().toast(errorText(err), "error");
+    }
+  },
+
+  renameLibrary: async (id, current) => {
+    const name = await get().ask({ title: `Rename ${current}`, body: "Renames the library's folder in the store.", input: current, confirmLabel: "Rename" });
+    if (typeof name !== "string" || !name.trim() || name === current) return;
+    try {
+      await api.renameLibrary(id, name);
+      await get().refresh();
+    } catch (err) {
+      get().toast(errorText(err), "error");
+    }
+  },
+
+  deleteLibrary: async (id, name) => {
+    const ok = await get().ask({ title: `Delete ${name}?`, body: "Removes the empty library folder from the store.", confirmLabel: "Delete library", danger: true });
+    if (!ok) return;
+    try {
+      await api.deleteLibrary(id);
+      if (get().view.kind === "library") set({ view: { kind: "all" } });
+      await get().refresh();
+      get().toast(`Deleted the library ${name}`);
+    } catch (err) {
+      get().toast(errorText(err), "error");
+    }
+  },
+
+  renameModel: async (id, current) => {
+    const name = await get().ask({ title: `Rename ${current}`, body: "Renames the model's folder in the store.", input: current, confirmLabel: "Rename" });
+    if (typeof name !== "string" || !name.trim() || name === current) return;
+    try {
+      await api.renameModel(id, name);
+      await get().refresh();
+    } catch (err) {
+      get().toast(errorText(err), "error");
+    }
+  },
+
+  moveModel: async (id, libraryId) => {
+    try {
+      let out = await api.moveModel(id, libraryId, false);
+      if (out.clash) {
+        const ok = await get().ask({
+          title: `“${out.folder}” already exists in ${libraryLabel(out.libraryName)}`,
+          body: `Move it there as “${out.folder} (2)” (or the next free number)?`,
+          confirmLabel: "Move as a new name",
+        });
+        if (!ok) return;
+        out = await api.moveModel(id, libraryId, true);
+      }
+      get().toast(`Moved to ${libraryLabel(out.libraryName)}${out.folder ? ` as “${out.folder}”` : ""}`);
+      await get().refresh();
+    } catch (err) {
+      get().toast(errorText(err), "error");
+    }
+  },
+
+  hideModel: async (id) => {
+    try {
+      await api.hideModel(id);
+      if (!get().showHidden && get().selectedId === id) set({ selectedId: null, detail: null });
+      get().toast(get().showHidden ? "Moved to the hidden library" : "Hidden. Turn on Show hidden to see it.");
+      await get().refresh();
+    } catch (err) {
+      get().toast(errorText(err), "error");
+    }
+  },
+
+  trashModel: async (id, folder) => {
+    try {
+      await api.trashModel(id);
+      if (get().selectedId === id) set({ selectedId: null, detail: null });
+      get().toast(`Moved “${folder}” to the trash`, "info", { label: "Undo", run: () => void get().restoreModel(id) });
+      await get().refresh();
+    } catch (err) {
+      get().toast(errorText(err), "error");
+    }
+  },
+
+  restoreModel: async (id) => {
+    try {
+      let out = await api.restoreModel(id, false);
+      if (out.clash) {
+        const ok = await get().ask({
+          title: `“${out.folder}” already exists in ${libraryLabel(out.libraryName)}`,
+          body: `Restore it as “${out.folder} (2)” (or the next free number)?`,
+          confirmLabel: "Restore as a new name",
+        });
+        if (!ok) return;
+        out = await api.restoreModel(id, true);
+      }
+      get().toast(`Restored to ${libraryLabel(out.libraryName)} as “${out.folder}”`);
+      await get().refresh();
+    } catch (err) {
+      get().toast(errorText(err), "error");
+    }
+  },
+
+  emptyTrash: async () => {
+    const n = get().trash.length;
+    if (!n) return;
+    const ok = await get().ask({
+      title: `Delete ${n} model${n === 1 ? "" : "s"} for good?`,
+      body: "Their folders are removed from the store's trash. This can't be undone.",
+      confirmLabel: "Empty trash",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const removed = await api.emptyTrash(get().showHidden);
+      get().toast(`Deleted ${removed} model${removed === 1 ? "" : "s"} for good`);
+      await get().refresh();
+    } catch (err) {
+      get().toast(errorText(err), "error");
+    }
+  },
+
+  openInSlicer: async (modelId, rels) => {
+    try {
+      await api.openInSlicer(modelId, rels);
+      get().toast(`Opening in ${get().settings?.slicerName || "the slicer"}…`);
+    } catch (err) {
+      const text = errorText(err);
+      get().toast(text, "error", text.includes("Settings") ? { label: "Settings", run: () => get().openSettings(true) } : undefined);
+    }
   },
 
   // ---------- inbox ----------

@@ -9,6 +9,8 @@ import { Icon } from "./Icon";
 import { TagEditor } from "./TagEditor";
 import { ModelViewer } from "./ModelViewer";
 import { GcodeCard } from "./GcodeCard";
+import { consumeDragClick, startPointerDrag } from "../drag";
+import { modelMenu } from "../modelMenu";
 
 export function ModelPanel() {
   const detail = useApp((s) => s.detail);
@@ -64,7 +66,7 @@ function useAutosave(modelId: number, field: MetaField, initial: string) {
 
 function PanelBody({ detail }: { detail: ModelDetail }) {
   const allTags = useApp((s) => s.tags);
-  const { saveTags, setCover, toast } = useApp.getState();
+  const { saveTags, setCover, toast, openInSlicer, openMenu } = useApp.getState();
   const sourceUrl = useAutosave(detail.id, "sourceUrl", detail.sourceUrl);
   const designer = useAutosave(detail.id, "designer", detail.designer);
   const notes = useAutosave(detail.id, "notes", detail.notes);
@@ -85,10 +87,29 @@ function PanelBody({ detail }: { detail: ModelDetail }) {
         <div className="panel-actions">
           <button
             className="ghost-button"
+            onClick={() => void openInSlicer(detail.id, selected ? [selected] : [])}
+            title={selected ? `Open ${selected} in the slicer` : "Open the model's 3D files in the slicer"}
+          >
+            <Icon name="external" />
+            Open in slicer
+          </button>
+          <button
+            className="ghost-button"
             onClick={() => api.openInExplorer(detail.path).catch((e) => toast(String(e), "error"))}
           >
             <Icon name="folder" />
             Open folder
+          </button>
+          <button
+            className="ghost-button"
+            aria-label="More actions"
+            title="Rename, move, hide or delete"
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              openMenu(r.left, r.bottom + 4, modelMenu({ id: detail.id, folder: detail.folder, libraryId: detail.libraryId, hidden: detail.hidden }));
+            }}
+          >
+            <Icon name="more" />
           </button>
         </div>
       </div>
@@ -147,7 +168,16 @@ function PanelBody({ detail }: { detail: ModelDetail }) {
                     title={f.relPath}
                     data-file={f.relPath}
                     className={`file-row ${selected === f.relPath ? "selected" : ""}`}
-                    onClick={() => setSelected(selected === f.relPath ? null : f.relPath)}
+                    onClick={() => !consumeDragClick() && setSelected(selected === f.relPath ? null : f.relPath)}
+                    // Drag a file out of the window into Explorer or the slicer (a copy).
+                    onPointerDown={(e) => {
+                      if ((e.target as HTMLElement).closest("button")) return;
+                      startPointerDrag(e, {
+                        label: f.relPath,
+                        accepts: () => false,
+                        dragOut: () => api.modelFilePaths(detail.id, [f.relPath]),
+                      });
+                    }}
                   >
                     <Icon name={f.kind === "image" ? "image" : f.kind === "other" ? "file" : f.kind === "gcode" ? "layers" : "cube"} size={14} />
                     <span className="file-name">{f.relPath}</span>

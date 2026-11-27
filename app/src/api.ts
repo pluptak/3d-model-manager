@@ -134,6 +134,8 @@ export type FileOutcome = {
   error: string | null;
 };
 export type FilingProgress = { done: number; total: number; current: string };
+export type MoveOutcome = { clash: boolean; libraryName: string; folder: string };
+export type TrashItem = { modelId: number; folder: string; libraryName: string; hidden: boolean; trashedAt: number };
 export type IgnoredItem = { path: string; ignoredAt: number };
 
 export const api = {
@@ -167,7 +169,22 @@ export const api = {
   saveThumbnail: (key: string, png: Uint8Array) => invoke<string>("save_thumbnail", png, { headers: { "x-thumb-key": key } }),
   setCover: (modelId: number, rel: string | null) => invoke<void>("set_cover", { modelId, rel }),
   setFileUnit: (modelId: number, rel: string, unit: string | null) => invoke<void>("set_file_unit", { modelId, rel, unit }),
+  createLibrary: (name: string) => invoke<number>("create_library", { name }),
+  renameLibrary: (id: number, name: string) => invoke<string>("rename_library", { id, name }),
+  deleteLibrary: (id: number) => invoke<void>("delete_library", { id }),
+  renameModel: (id: number, name: string) => invoke<string>("rename_model", { id, name }),
+  moveModel: (id: number, libraryId: number, suffix: boolean) => invoke<MoveOutcome>("move_model", { id, libraryId, suffix }),
+  hideModel: (id: number) => invoke<MoveOutcome>("hide_model", { id }),
+  trashModel: (id: number) => invoke<void>("trash_model", { id }),
+  listTrash: (includeHidden: boolean) => invoke<TrashItem[]>("list_trash", { includeHidden }),
+  restoreModel: (id: number, suffix: boolean) => invoke<MoveOutcome>("restore_model", { id, suffix }),
+  emptyTrash: (includeHidden: boolean) => invoke<number>("empty_trash", { includeHidden }),
+  openInSlicer: (modelId: number, rels: string[]) => invoke<void>("open_in_slicer", { modelId, rels }),
+  modelFilePaths: (modelId: number, rels: string[]) => invoke<string[]>("model_file_paths", { modelId, rels }),
+  dragIcon: () => invoke<string>("drag_icon"),
 };
+
+export const libraryLabel = (name: string) => (name === "_Hidden" ? "Hidden" : name);
 
 /** Drop targets carry data-drop="library:<id>" or "model:<id>". */
 export function parseDropTarget(value: string | null): Target | null {

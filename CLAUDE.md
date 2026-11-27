@@ -73,6 +73,9 @@ user concrete steps.
   on blur and on unmount. Store actions that finish after an `await` must check the panel still shows the
   same model before touching `detail`.
 - **Free WebGL contexts** (`forceContextLoss`) when a viewer closes; Chromium keeps ~16 and drops the oldest.
+- **Store operations are single folder renames** (`ops.rs`): rename on disk, then update the catalog, and undo
+  the rename if the update fails. A trashed model keeps its row (`present = 0`, `trash_path` set); nothing
+  may revive or orphan it. Operations add their model to `filed_during_scan` so a concurrent scan keeps it.
 
 ## Docs
 

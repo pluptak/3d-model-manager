@@ -218,7 +218,8 @@ fn scan_inner(
 }
 
 /// Finds the model row for library/folder: the present one, else a missing one with the same path
-/// (it came back), else a new row.
+/// (it came back), else a new row. A trashed model is never revived: a new folder with its old
+/// name is a different model.
 fn upsert_model(conn: &Connection, library_id: i64, folder: &str, now: i64) -> AppResult<i64> {
     if let Some(id) = conn
         .query_row(
@@ -234,6 +235,7 @@ fn upsert_model(conn: &Connection, library_id: i64, folder: &str, now: i64) -> A
     if let Some(id) = conn
         .query_row(
             "SELECT id FROM models WHERE library_id = ?1 AND folder = ?2 COLLATE NOCASE AND present = 0
+               AND trash_path IS NULL
              ORDER BY missing_since DESC LIMIT 1",
             params![library_id, folder],
             |r| r.get::<_, i64>(0),

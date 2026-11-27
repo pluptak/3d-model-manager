@@ -118,8 +118,13 @@ A rename or move done in the app never goes through these steps: the app updates
 
 ## Libraries
 
-- Create one (the app makes the folder), rename one (the app renames the folder), delete one. Deleting
-  works only on an empty library; otherwise the app says to move or delete its models first. *(default)*
+- Create one (the + next to "Libraries" in the sidebar; the app makes the folder), rename one (right-click it;
+  the app renames the folder), delete one (right-click). Deleting works only on an empty library; otherwise
+  the app says to move or delete its models first. *(default)* Windows clutter such as `desktop.ini` doesn't
+  count as content. Library names can't start with `_`.
+- Every change inside the store is one rename of a folder, which either happens or doesn't. When a file in
+  the folder is open in another program (usually the slicer), Windows refuses, the app says so, and nothing
+  changes.
 - `Unsorted` is created on first run and is an ordinary library.
 - For grouping finer than libraries, use tags (and collections, later).
 
@@ -131,8 +136,10 @@ A rename or move done in the app never goes through these steps: the app updates
   collections, the Orphaned list or the trash. The inbox's duplicate badge (later) says "Already in store"
   without naming the library.
 - **Hiding a model:** its context menu has "Hide", which moves it to the hidden library. This works while the
-  toggle is off, and the model disappears from view.
-- **Un-hiding:** with the toggle on, drag the model to another library.
+  toggle is off, and the model disappears from view. If the name is taken in the hidden library, it's numbered
+  "(2)" without asking, since asking would show what's hidden.
+- **Un-hiding:** with the toggle on, drag the model to another library, or use "Move out of Hidden" in its menu.
+- The hidden library can't be renamed or deleted.
 - This is not a security feature. The folder stays visible in Explorer, and there is no password or
   encryption.
 
@@ -241,8 +248,11 @@ items: moved, not copied (copy → verify → delete the original).
 - **Model panel:** the 3D viewer, tags, source URL, designer, notes, G-code info for G-code files, the file
   list, and actions. Source URL, designer and notes save 0.8 s after you stop typing, when you leave the
   field, and when you switch to another model, so an edit is never lost.
-- **Model actions:** rename (renames the folder), move to another library (drag the tile onto a library in
-  the sidebar), hide, delete, open the folder in Explorer *(default)*, open in slicer.
+- **Model actions:** open in slicer, open the folder in Explorer *(default)*, rename (renames the folder), move
+  to another library, hide, delete. They're on a tile's right-click menu and the panel's "…" button; "Open in
+  slicer" and "Open folder" are also buttons in the panel. Dragging a tile onto a library moves it there. When
+  the name is taken in the target library, the app asks before moving it as "Name (2)".
+- **Toasts** show at most four at a time. Deleting a model shows one with Undo.
 - **Tags:** free-form, with autocomplete from tags already used.
 
 ## Preview
@@ -301,8 +311,10 @@ You can pin any image or 3D file as the cover instead (the pin on a file row in 
 
 - In settings, you pick the slicer: a name and the path to its program (Bambu Studio, OrcaSlicer,
   PrusaSlicer, Cura, or any other).
-- "Open in slicer" opens the selected file or files in it.
-- You can also drag files out of the app into the slicer or into Explorer.
+- "Open in slicer" opens the file selected in the panel, or else the model's default files: its meshes directly
+  in the folder (STL, OBJ, 3MF), or if it has none its G-code, or failing that every 3D file.
+- You can also drag files out of the app into the slicer or into Explorer, always as a copy: a file row in the
+  panel drags that file; a tile dragged past the window's edge drags the model's default files.
 - Files the slicer saves straight into a model folder are picked up by the watcher or the next rescan.
 
 ## Deleting and the trash
@@ -310,9 +322,14 @@ You can pin any image or 3D file as the cover instead (the pin on a file row in 
 - The store is on a network share, which has no Recycle Bin, so deleting a model moves its folder to
   `_Trash\<Library>\<Model>` (with a `(2)` suffix if that name is taken). The catalog remembers the original
   path and the date.
-- **Restore** puts it back in its original library, asking if the name clashes.
+- The model keeps its catalog entry, so its tags, notes, source and pinned cover come back when it's restored.
+  A scan never mistakes a new folder with the same name for the deleted model.
+- **The Trash view** (in the sidebar, with a count) lists deleted models, where they came from and when.
+  Deleting also shows a toast with Undo.
+- **Restore** puts it back in its original library (recreating that library's folder if it was deleted),
+  asking before using "Name (2)" if the name is taken.
 - **Emptying:** on launch, models deleted more than 30 days ago are removed for good *(default)*. "Empty trash
-  now" asks first, saying it can't be undone.
+  now" asks first, saying it can't be undone. With "Show hidden" off it leaves hidden models' entries alone.
 - Inbox items you recycle go to the Windows Recycle Bin instead.
 
 ## Tidying up the existing store

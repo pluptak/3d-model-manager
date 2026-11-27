@@ -12,6 +12,9 @@ import { MisfitsView } from "./components/MisfitsView";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { InboxTray } from "./components/InboxTray";
 import { ClashDialog } from "./components/ClashDialog";
+import { TrashView } from "./components/TrashView";
+import { Dialog } from "./components/Dialog";
+import { ContextMenu } from "./components/ContextMenu";
 import { Toasts } from "./components/Toasts";
 
 export default function App() {
@@ -49,12 +52,14 @@ export default function App() {
       <Sidebar />
       <main className="main">
         <Toolbar />
-        {view.kind === "misfits" ? <MisfitsView /> : <ModelGrid />}
+        {view.kind === "misfits" ? <MisfitsView /> : view.kind === "trash" ? <TrashView /> : <ModelGrid />}
         {inboxOpen && <InboxTray />}
       </main>
       {selectedId !== null && <ModelPanel />}
       {settingsOpen && <SettingsDialog />}
       <ClashDialog />
+      <Dialog />
+      <ContextMenu />
       <Toasts />
       <div id="drag-ghost" className="drag-ghost" />
     </div>

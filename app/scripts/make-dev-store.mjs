@@ -233,10 +233,18 @@ for (const [rel, content] of Object.entries(inboxFiles)) write(join(inbox, rel),
 const { utimesSync } = await import("node:fs");
 for (const rel of [...Object.keys(inboxFiles), "phone-stand"]) utimesSync(join(inbox, rel), settled, settled);
 
+// A stand-in slicer: records the paths "Open in slicer" passes it, for ui-check.
+const fakeSlicer = join(devData, "fake-slicer.cmd");
+write(fakeSlicer, '@echo off\r\necho %*> "%~dp0slicer-args.txt"\r\n');
+
 if (!args.has("--no-settings")) {
   write(
     join(appdata, "settings.json"),
-    JSON.stringify({ storeRoot: store, inboxes: [inbox], trashDays: 30, backupsKept: 5, rescanMinutes: 10 }, null, 2),
+    JSON.stringify(
+      { storeRoot: store, inboxes: [inbox], slicerName: "Fake slicer", slicerPath: fakeSlicer, trashDays: 30, backupsKept: 5, rescanMinutes: 10 },
+      null,
+      2,
+    ),
   );
 }
 

@@ -15,7 +15,8 @@ export function Sidebar() {
   const inbox = useApp((s) => s.inbox);
   const inboxOpen = useApp((s) => s.inboxOpen);
   const dropHover = useApp((s) => s.dropHover);
-  const { setView, setTag, openSettings, toggleInbox } = useApp.getState();
+  const trash = useApp((s) => s.trash);
+  const { setView, setTag, openSettings, toggleInbox, createLibrary, renameLibrary, deleteLibrary, openMenu } = useApp.getState();
 
   const total = libraries.reduce((n, l) => n + l.modelCount, 0);
   const inboxCount = inbox.reduce((n, g) => n + g.items.length, 0);
@@ -38,7 +39,12 @@ export function Sidebar() {
         <span className={`count ${inboxCount ? "accent" : ""}`}>{inboxCount}</span>
       </button>
 
-      <div className="nav-heading">Libraries</div>
+      <div className="nav-heading with-action">
+        <span>Libraries</span>
+        <button className="icon-only small" onClick={() => void createLibrary()} aria-label="New library" title="New library">
+          <Icon name="plus" size={14} />
+        </button>
+      </div>
       {libraries.map((lib) => (
         <button
           key={lib.id}
@@ -46,6 +52,13 @@ export function Sidebar() {
           data-drop={`library:${lib.id}`}
           className={`nav-item ${view.kind === "library" && view.id === lib.id ? "active" : ""} ${lib.hidden ? "hidden-lib" : ""} ${dropHover === `library:${lib.id}` ? "drop-hover" : ""}`}
           onClick={() => setView({ kind: "library", id: lib.id })}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            openMenu(e.clientX, e.clientY, [
+              { label: "Rename…", disabled: lib.hidden, onSelect: () => void renameLibrary(lib.id, lib.name) },
+              { label: "Delete", danger: true, disabled: lib.hidden, onSelect: () => void deleteLibrary(lib.id, lib.name) },
+            ]);
+          }}
         >
           <Icon name={lib.hidden ? "eyeOff" : "library"} />
           <span className="label">{lib.hidden ? "Hidden" : lib.name}</span>
@@ -53,19 +66,19 @@ export function Sidebar() {
         </button>
       ))}
 
+      <div className="nav-heading">Store</div>
       {misfits.length > 0 && (
-        <>
-          <div className="nav-heading">Store</div>
-          <button
-            className={`nav-item ${view.kind === "misfits" ? "active" : ""}`}
-            onClick={() => setView({ kind: "misfits" })}
-          >
-            <Icon name="alert" />
-            <span className="label">Doesn't fit the layout</span>
-            <span className="count warn">{misfits.length}</span>
-          </button>
-        </>
+        <button className={`nav-item ${view.kind === "misfits" ? "active" : ""}`} onClick={() => setView({ kind: "misfits" })}>
+          <Icon name="alert" />
+          <span className="label">Doesn't fit the layout</span>
+          <span className="count warn">{misfits.length}</span>
+        </button>
       )}
+      <button className={`nav-item ${view.kind === "trash" ? "active" : ""}`} onClick={() => setView({ kind: "trash" })} data-nav="trash">
+        <Icon name="trash" />
+        <span className="label">Trash</span>
+        <span className="count">{trash.length || ""}</span>
+      </button>
 
       {tags.length > 0 && (
         <>

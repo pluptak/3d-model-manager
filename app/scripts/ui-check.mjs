@@ -8,7 +8,7 @@
 //
 // Expects a fresh dev store (npm --prefix app run dev-store -- --fresh) so counts are known.
 
-import { existsSync, mkdirSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { connect, sleep } from "./cdp.mjs";
@@ -254,6 +254,145 @@ check("un-ignored item comes back", true);
 await app.click('[aria-label="Recycle ignore-me.stl"]');
 await waitInbox(`!n.includes('ignore-me.stl')`);
 await app.screenshot(join(shots, "8-after-filing.png"));
+
+// ---------------------------------------------------------------- milestone 4: store operations
+const contextMenu = (sel) =>
+  app.evaluate(`(() => {
+    const el = document.querySelector(${JSON.stringify(sel)});
+    el.scrollIntoView({ block: 'nearest' });
+    const r = el.getBoundingClientRect();
+    el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 20 }));
+  })()`);
+const answer = async (value) => {
+  await app.waitFor(`!!document.querySelector('#dialog-title')`);
+  if (value !== undefined) await app.type(".dialog-input", value);
+  await app.click('[data-dialog="confirm"]');
+};
+const toastText = () => app.evaluate(`[...document.querySelectorAll('.toast')].map(t => t.textContent).join(' | ')`);
+const exists = (rel) => existsSync(join(store, ...rel.split("/")));
+
+// Libraries: create, rename.
+await app.click('[aria-label="New library"]');
+await answer("Prints");
+await app.waitFor(`!!document.querySelector('[data-library="Prints"]')`);
+check("new library: listed, folder created, opened", exists("Prints") && (await app.evaluate(`document.querySelector('.toolbar h1').textContent`)) === "Prints");
+await contextMenu('[data-library="Prints"]');
+await app.click('[data-menu="Rename…"]');
+await answer("Printed parts");
+await app.waitFor(`!!document.querySelector('[data-library="Printed parts"]')`);
+check("library renamed on disk", exists("Printed parts") && !exists("Prints"));
+
+// Models: move by dragging a tile onto a library, rename, move back through the menu.
+await app.click('[data-library="Household"]');
+await app.waitFor(`!!document.querySelector('.tile[data-model="Drawer label"]')`);
+hover = await app.drag('.tile[data-model="Drawer label"] .tile-name', '[data-library="Printed parts"]');
+check("tile drag highlights the library", hover?.startsWith("library:"), hover);
+await app.waitFor(`!document.querySelector('.tile[data-model="Drawer label"]')`);
+check("model moved by drag", exists("Printed parts/Drawer label/label.stl") && !exists("Household/Drawer label"));
+
+await app.click('[data-library="Printed parts"]');
+await openModel("Drawer label");
+await app.click('[aria-label="More actions"]');
+await app.click('[data-menu="Rename…"]');
+await answer("Drawer label v2");
+await app.waitFor(`document.querySelector('.panel h2')?.textContent === 'Drawer label v2'`);
+check("model renamed on disk", exists("Printed parts/Drawer label v2/label.stl"));
+await app.click('[aria-label="More actions"]');
+await app.click('[data-menu="Move to"]');
+await app.click('[data-menu="Household"]');
+await app.waitFor(`!document.querySelector('.tile[data-model="Drawer label v2"]')`);
+check("model moved back through the menu", exists("Household/Drawer label v2/label.stl"));
+
+// A move onto a name that's taken asks, then numbers.
+mkdirSync(join(store, "Printed parts", "Plant pot"), { recursive: true });
+writeFileSync(join(store, "Printed parts", "Plant pot", "other.stl"), "solid other\nendsolid other\n");
+await app.click('[data-library="Household"]');
+await app.waitFor(`!!document.querySelector('.tile[data-model="Plant pot"]')`);
+await app.drag('.tile[data-model="Plant pot"] .tile-name', '[data-library="Printed parts"]');
+await app.waitFor(`document.querySelector('#dialog-title')?.textContent.includes('already exists')`);
+await app.click('[data-dialog="confirm"]');
+await app.waitFor(`!document.querySelector('.tile[data-model="Plant pot"]')`);
+check("move clash: saved as Plant pot (2)", exists("Printed parts/Plant pot (2)/pot.stl") && exists("Printed parts/Plant pot/other.stl"));
+
+// Hide, then bring it back.
+await contextMenu('.tile[data-model="Desk tidy"]');
+await app.click('[data-menu="Hide"]');
+await app.waitFor(`!document.querySelector('.tile[data-model="Desk tidy"]')`);
+check("hidden: gone from view, moved to _Hidden", exists("_Hidden/Desk tidy/desk_tidy.3mf"));
+await app.click('.toolbar .icon-button[aria-pressed]');
+await app.click('[data-library="_Hidden"]');
+await app.waitFor(`!!document.querySelector('.tile[data-model="Desk tidy"]')`);
+await contextMenu('.tile[data-model="Desk tidy"]');
+await app.click('[data-menu="Move out of Hidden"]');
+await app.click('[data-menu="Household"]');
+await app.waitFor(`!document.querySelector('.tile[data-model="Desk tidy"]')`);
+check("unhidden back to Household", exists("Household/Desk tidy/desk_tidy.3mf"));
+await app.click('.toolbar .icon-button[aria-pressed="true"]');
+
+// Delete with Undo.
+await app.click('[data-library="Household"]');
+await contextMenu('.tile[data-model="Wall hook"]');
+await app.click('[data-menu="Delete"]');
+await app.waitFor(`!document.querySelector('.tile[data-model="Wall hook"]')`);
+check("deleted to _Trash", exists("_Trash/Household/Wall hook/hook.obj"));
+await app.click(".toast-action");
+await app.waitFor(`!!document.querySelector('.tile[data-model="Wall hook"]')`);
+check("Undo restores it", exists("Household/Wall hook/hook.obj") && !exists("_Trash/Household/Wall hook"));
+
+// Delete, restore from the trash view: tags come back.
+await app.click('[data-library="Miniatures"]');
+await openModel("Benchy");
+await app.type(".tag-editor input", "keepme,");
+await sleep(500);
+await app.click('[aria-label="More actions"]');
+await app.click('[data-menu="Delete"]');
+await app.waitFor(`!document.querySelector('.tile[data-model="Benchy"]')`);
+await app.click('[data-nav="trash"]');
+await app.waitFor(`!!document.querySelector('[data-trash="Benchy"]')`);
+await app.screenshot(join(shots, "14-trash.png"));
+await app.evaluate(`document.querySelector('[data-trash="Benchy"] button').click()`);
+await app.waitFor(`!document.querySelector('[data-trash="Benchy"]')`);
+await app.click('[data-library="Miniatures"]');
+await openModel("Benchy");
+check("restored with its tags", (await text(".tag-editor .chip")).some((t) => t.startsWith("keepme")) && exists("Miniatures/Benchy/3DBenchy.stl"));
+
+// Empty the trash for good.
+await app.click('[data-library="Unsorted"]');
+await contextMenu('.tile[data-model="benchy-remix"]');
+await app.click('[data-menu="Delete"]');
+await app.waitFor(`!document.querySelector('.tile[data-model="benchy-remix"]')`);
+await app.click('[data-nav="trash"]');
+await app.click(".trash-head .ghost-button");
+await answer();
+await app.waitFor(`!document.querySelector('[data-trash]')`);
+check("empty trash removes it for good", !exists("_Trash/Unsorted/benchy-remix") && !exists("Unsorted/benchy-remix"));
+
+// Deleting a library: refused while it has models; fine when empty.
+await contextMenu('[data-library="Printed parts"]');
+await app.click('[data-menu="Delete"]');
+await answer();
+await sleep(500);
+check("non-empty library is not deleted", exists("Printed parts") && /move or delete them first/.test(await toastText()));
+await app.click('[aria-label="New library"]');
+await answer("Scratch");
+await app.waitFor(`!!document.querySelector('[data-library="Scratch"]')`);
+await contextMenu('[data-library="Scratch"]');
+await app.click('[data-menu="Delete"]');
+await answer();
+await app.waitFor(`!document.querySelector('[data-library="Scratch"]')`);
+check("empty library deleted", !exists("Scratch"));
+
+// Open in slicer (the dev slicer records its arguments).
+const argsFile = join(devData, "slicer-args.txt");
+if (existsSync(argsFile)) writeFileSync(argsFile, "");
+await app.click('[data-library="Miniatures"]');
+await openModel("Knight");
+await app.click(".panel-actions .ghost-button");
+const started = Date.now();
+while (Date.now() - started < 10000 && !(existsSync(argsFile) && readFileSync(argsFile, "utf8").includes("knight.stl"))) await sleep(200);
+const slicerArgs = existsSync(argsFile) ? readFileSync(argsFile, "utf8") : "";
+check("open in slicer passes the model's meshes", slicerArgs.includes("knight.stl") && slicerArgs.includes("phone_stand.stl"), slicerArgs.trim().slice(-80));
+await app.screenshot(join(shots, "15-after-store-ops.png"));
 
 app.close();
 console.log(failures.length ? `\n${failures.length} FAILED` : "\nALL PASSED");

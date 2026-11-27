@@ -88,6 +88,13 @@ CREATE TABLE file_units (
 );
 "#;
 
+/// The trash (docs/spec.md, "Deleting and the trash"): a trashed model keeps its row, with present = 0
+/// and its folder's path under _Trash, so its metadata comes back on restore.
+const SCHEMA_V4: &str = r#"
+ALTER TABLE models ADD COLUMN trash_path TEXT;
+ALTER TABLE models ADD COLUMN trashed_at INTEGER;
+"#;
+
 pub const UNITS: &[&str] = &["mm", "cm", "m", "in"];
 
 const THREE_D_KINDS: &str = "('mesh','gcode','cad','source')";
@@ -134,6 +141,10 @@ fn migrate(conn: &Connection) -> AppResult<()> {
     if version < 3 {
         conn.execute_batch(SCHEMA_V3)?;
         conn.pragma_update(None, "user_version", 3)?;
+    }
+    if version < 4 {
+        conn.execute_batch(SCHEMA_V4)?;
+        conn.pragma_update(None, "user_version", 4)?;
     }
     Ok(())
 }
