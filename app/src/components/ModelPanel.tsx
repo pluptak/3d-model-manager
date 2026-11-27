@@ -1,11 +1,14 @@
-// The model panel: where it lives, its tags, source, designer and notes (saved on blur), and its
-// files. The 3D viewer joins this panel in a later milestone.
+// The model panel: the 3D viewer, where the model lives, its tags, source, designer and notes (saved
+// on blur), G-code print info, and its files. Clicking a file highlights it in the viewer (and shows
+// it there when it's in a subfolder); the pin sets it as the model's cover.
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useApp } from "../store";
 import { api, formatSize, type FileRow, type ModelDetail } from "../api";
 import { Icon } from "./Icon";
 import { TagEditor } from "./TagEditor";
+import { ModelViewer } from "./ModelViewer";
+import { GcodeCard } from "./GcodeCard";
 
 export function ModelPanel() {
   const detail = useApp((s) => s.detail);
@@ -21,18 +24,58 @@ export function ModelPanel() {
   );
 }
 
+const COVERABLE = ["image", "mesh", "gcode", "cad", "source"];
+
+type MetaField = "notes" | "sourceUrl" | "designer";
+
+/**
+ * A text field that can't lose what was typed: it saves 0.8 s after typing stops, on blur, and on
+ * unmount (switching models mid-edit), always from the latest value held in a ref, never from a
+ * render's possibly stale closure, and always for the model it was opened on.
+ */
+function useAutosave(modelId: number, field: MetaField, initial: string) {
+  const [value, setValue] = useState(initial);
+  const latest = useRef(initial);
+  const saved = useRef(initial);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  const flush = useCallback(() => {
+    clearTimeout(timer.current);
+    const v = field === "notes" ? latest.current : latest.current.trim();
+    if (v !== saved.current) {
+      saved.current = v;
+      void useApp.getState().saveMeta(modelId, { [field]: v });
+    }
+  }, [modelId, field]);
+
+  useEffect(() => flush, [flush]);
+
+  return {
+    value,
+    onChange: (e: { target: { value: string } }) => {
+      setValue(e.target.value);
+      latest.current = e.target.value;
+      clearTimeout(timer.current);
+      timer.current = setTimeout(flush, 800);
+    },
+    onBlur: flush,
+  };
+}
+
 function PanelBody({ detail }: { detail: ModelDetail }) {
   const allTags = useApp((s) => s.tags);
-  const { saveMeta, saveTags, toast } = useApp.getState();
-  const [sourceUrl, setSourceUrl] = useState(detail.sourceUrl);
-  const [designer, setDesigner] = useState(detail.designer);
-  const [notes, setNotes] = useState(detail.notes);
+  const { saveTags, setCover, toast } = useApp.getState();
+  const sourceUrl = useAutosave(detail.id, "sourceUrl", detail.sourceUrl);
+  const designer = useAutosave(detail.id, "designer", detail.designer);
+  const notes = useAutosave(detail.id, "notes", detail.notes);
+  const [selected, setSelected] = useState<string | null>(null);
 
   const groups: [string, FileRow[]][] = [
     ["3D files", detail.files.filter((f) => ["mesh", "gcode", "cad", "source"].includes(f.kind))],
     ["Photos", detail.files.filter((f) => f.kind === "image")],
     ["Other files", detail.files.filter((f) => f.kind === "other")],
   ];
+  const gcodes = detail.files.filter((f) => f.kind === "gcode");
 
   return (
     <div className="panel-body">
@@ -50,6 +93,8 @@ function PanelBody({ detail }: { detail: ModelDetail }) {
         </div>
       </div>
 
+      <ModelViewer detail={detail} selected={selected} />
+
       {detail.issue && (
         <div className="banner warn">
           <Icon name="alert" />
@@ -64,38 +109,27 @@ function PanelBody({ detail }: { detail: ModelDetail }) {
 
       <section className="field">
         <label htmlFor="source-url">Source URL</label>
-        <input
-          id="source-url"
-          type="url"
-          placeholder="https://www.printables.com/model/…"
-          value={sourceUrl}
-          onChange={(e) => setSourceUrl(e.target.value)}
-          onBlur={() => sourceUrl.trim() !== detail.sourceUrl && void saveMeta({ sourceUrl: sourceUrl.trim() })}
-        />
+        <input id="source-url" type="url" placeholder="https://www.printables.com/model/…" {...sourceUrl} />
       </section>
 
       <section className="field">
         <label htmlFor="designer">Designer</label>
-        <input
-          id="designer"
-          placeholder="Who made it"
-          value={designer}
-          onChange={(e) => setDesigner(e.target.value)}
-          onBlur={() => designer.trim() !== detail.designer && void saveMeta({ designer: designer.trim() })}
-        />
+        <input id="designer" placeholder="Who made it" {...designer} />
       </section>
 
       <section className="field">
         <label htmlFor="notes">Notes</label>
-        <textarea
-          id="notes"
-          rows={4}
-          placeholder="Settings that worked, scale, supports, filament…"
-          value={notes}
-          onChange={(e) => setNotes(e.target.value)}
-          onBlur={() => notes !== detail.notes && void saveMeta({ notes })}
-        />
+        <textarea id="notes" rows={4} placeholder="Settings that worked, scale, supports, filament…" {...notes} />
       </section>
+
+      {gcodes.length > 0 && (
+        <section className="files">
+          <h3>Print info</h3>
+          {gcodes.map((g) => (
+            <GcodeCard key={g.relPath} modelId={detail.id} rel={g.relPath} />
+          ))}
+        </section>
+      )}
 
       {groups
         .filter(([, files]) => files.length > 0)
@@ -105,13 +139,36 @@ function PanelBody({ detail }: { detail: ModelDetail }) {
               {title} <span className="subtle">{files.length}</span>
             </h3>
             <ul>
-              {files.map((f) => (
-                <li key={f.relPath} title={f.relPath}>
-                  <Icon name={f.kind === "image" ? "image" : f.kind === "other" ? "file" : f.kind === "gcode" ? "layers" : "cube"} size={14} />
-                  <span className="file-name">{f.relPath}</span>
-                  <span className="file-size">{formatSize(f.size)}</span>
-                </li>
-              ))}
+              {files.map((f) => {
+                const isCover = detail.cover === f.relPath;
+                return (
+                  <li
+                    key={f.relPath}
+                    title={f.relPath}
+                    data-file={f.relPath}
+                    className={`file-row ${selected === f.relPath ? "selected" : ""}`}
+                    onClick={() => setSelected(selected === f.relPath ? null : f.relPath)}
+                  >
+                    <Icon name={f.kind === "image" ? "image" : f.kind === "other" ? "file" : f.kind === "gcode" ? "layers" : "cube"} size={14} />
+                    <span className="file-name">{f.relPath}</span>
+                    {isCover && <span className="cover-badge">Cover</span>}
+                    <span className="file-size">{formatSize(f.size)}</span>
+                    {COVERABLE.includes(f.kind) && (
+                      <button
+                        className={`icon-only small pin ${isCover ? "on" : ""}`}
+                        title={isCover ? "Stop using as the cover" : "Use as the cover"}
+                        aria-label={isCover ? `Unpin ${f.relPath} as cover` : `Use ${f.relPath} as cover`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void setCover(isCover ? null : f.relPath);
+                        }}
+                      >
+                        <Icon name="pin" size={13} />
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           </section>
         ))}

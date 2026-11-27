@@ -37,9 +37,11 @@ export type ModelCard = {
   threeDCount: number;
   kinds: FileKind[];
   tags: string[];
+  /** Changes whenever the files or the pinned cover change. */
+  thumbKey: string;
 };
 
-export type FileRow = { relPath: string; size: number; mtime: number; kind: FileKind };
+export type FileRow = { relPath: string; size: number; mtime: number; kind: FileKind; unit: string | null };
 
 export type ModelDetail = {
   id: number;
@@ -52,8 +54,24 @@ export type ModelDetail = {
   notes: string;
   sourceUrl: string;
   designer: string;
+  cover: string | null;
   tags: string[];
   files: FileRow[];
+};
+
+export type Loc = { type: "store"; modelId: number; rel: string } | { type: "inbox"; path: string; inner: string };
+export type SourceKind = "image" | "embedded" | "mesh";
+export type Source = { loc: Loc; kind: SourceKind; ext: string };
+export type ThumbPlan = { key: string; cached: string | null; source: Source | null };
+export type GcodeInfo = {
+  slicer: string | null;
+  printSeconds: number | null;
+  filamentGrams: number | null;
+  filamentMeters: number | null;
+  layerHeight: number | null;
+  printer: string | null;
+  material: string | null;
+  thumbnail: [number, number] | null;
 };
 
 export type ModelQuery = {
@@ -138,6 +156,17 @@ export const api = {
   ignoreItems: (paths: string[]) => invoke<void>("ignore_items", { paths }),
   listIgnored: () => invoke<IgnoredItem[]>("list_ignored"),
   unignore: (path: string) => invoke<void>("unignore", { path }),
+  thumbnailPlans: (modelIds: number[]) => invoke<ThumbPlan[]>("thumbnail_plans", { modelIds }),
+  inboxThumbnailPlans: (paths: string[]) => invoke<ThumbPlan[]>("inbox_thumbnail_plans", { paths }),
+  /** Raw bytes of a model's or inbox item's file. */
+  readSource: (loc: Loc) => invoke<ArrayBuffer>("read_source", { loc }),
+  /** The picture embedded in a 3MF, G-code, .f3d or .blend file. */
+  readEmbedded: (loc: Loc) => invoke<ArrayBuffer>("read_embedded", { loc }),
+  gcodeInfo: (loc: Loc) => invoke<GcodeInfo>("gcode_info", { loc }),
+  /** Stores a rendered PNG under its key; returns the cached file's path. */
+  saveThumbnail: (key: string, png: Uint8Array) => invoke<string>("save_thumbnail", png, { headers: { "x-thumb-key": key } }),
+  setCover: (modelId: number, rel: string | null) => invoke<void>("set_cover", { modelId, rel }),
+  setFileUnit: (modelId: number, rel: string, unit: string | null) => invoke<void>("set_file_unit", { modelId, rel, unit }),
 };
 
 /** Drop targets carry data-drop="library:<id>" or "model:<id>". */

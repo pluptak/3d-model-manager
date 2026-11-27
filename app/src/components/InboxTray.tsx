@@ -1,10 +1,11 @@
 // The inbox tray, docked under the grid so items can be dropped on libraries in the sidebar and on
 // model tiles above it (docs/spec.md, "Inboxes" and "Filing").
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useApp } from "../store";
 import { formatSize, timeAgo, type InboxItem } from "../api";
 import { consumeDragClick, startItemDrag } from "../drag";
+import { observeVisible, useThumb } from "../preview/thumbs";
 import { Icon } from "./Icon";
 
 const KIND_LABEL = { file: "File", folder: "Folder", zip: "Zip" } as const;
@@ -93,9 +94,14 @@ function Row({ item }: { item: InboxItem }) {
   const [open, setOpen] = useState(false);
   const selected = selection.includes(item.path);
   const counts = summarize(item);
+  const ref = useRef<HTMLLIElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => (ref.current ? observeVisible(ref.current, () => setVisible(true)) : undefined), []);
+  const thumb = useThumb({ kind: "inbox", path: item.path, key: `inbox|${item.path}|${item.size}|${item.modified}` }, visible);
 
   return (
     <li
+      ref={ref}
       className={`inbox-row ${selected ? "selected" : ""}`}
       data-inbox-item={item.name}
       onPointerDown={(e) => {
@@ -112,9 +118,13 @@ function Row({ item }: { item: InboxItem }) {
         <button className="icon-only small" onClick={() => setOpen(!open)} aria-label={open ? "Hide contents" : "Show contents"} aria-expanded={open}>
           <Icon name={open ? "chevronDown" : "chevronRight"} size={14} />
         </button>
-        <span className={`kind-icon ${item.kind}`}>
-          <Icon name={item.kind === "folder" ? "folder" : item.kind === "zip" ? "archive" : "cube"} size={16} />
-        </span>
+        {thumb ? (
+          <img className="inbox-thumb" src={thumb} alt="" draggable={false} />
+        ) : (
+          <span className={`kind-icon ${item.kind}`}>
+            <Icon name={item.kind === "folder" ? "folder" : item.kind === "zip" ? "archive" : "cube"} size={16} />
+          </span>
+        )}
         <span className="inbox-name" title={item.path}>
           {item.name}
         </span>

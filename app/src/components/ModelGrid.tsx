@@ -1,8 +1,10 @@
-// The model grid. Thumbnails arrive in a later milestone; until then each tile shows a placeholder
-// built from the model's file kinds.
+// The model grid. Each tile asks for its cover thumbnail once it scrolls near the viewport
+// (preview/thumbs.ts); until then, and for models with no cover, it shows a tinted placeholder.
 
+import { useEffect, useRef, useState } from "react";
 import { useApp } from "../store";
 import type { ModelCard } from "../api";
+import { observeVisible, useThumb } from "../preview/thumbs";
 import { Icon } from "./Icon";
 
 const KIND_LABEL: Record<string, string> = { gcode: "G-code", cad: "CAD", source: "Source", image: "Photo" };
@@ -66,16 +68,25 @@ function Tile({
   onSelect: () => void;
 }) {
   const extras = model.kinds.filter((k) => k !== "mesh" && k !== "other");
+  const ref = useRef<HTMLButtonElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => (ref.current ? observeVisible(ref.current, () => setVisible(true)) : undefined), []);
+  const url = useThumb({ kind: "model", id: model.id, key: model.thumbKey }, visible);
+
   return (
     <button
+      ref={ref}
       role="listitem"
       className={`tile ${selected ? "selected" : ""} ${dropHover ? "drop-hover" : ""}`}
       onClick={onSelect}
       data-model={model.folder}
       data-drop={`model:${model.id}`}
     >
-      <div className="thumb placeholder" style={{ ["--hue" as string]: hue(model.folder) }}>
-        <Icon name="cube" size={34} />
+      <div
+        className={`thumb ${url ? "has-image" : "placeholder"} ${url === undefined && visible ? "loading" : ""}`}
+        style={{ ["--hue" as string]: hue(model.folder) }}
+      >
+        {url ? <img src={url} alt="" draggable={false} /> : <Icon name="cube" size={34} />}
         {model.issue && (
           <span className="issue-dot" title={model.issue}>
             <Icon name="alert" size={12} />

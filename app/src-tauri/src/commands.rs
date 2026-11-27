@@ -5,8 +5,11 @@
 use crate::catalog::{self, IgnoredItem, LastScan, LibraryRow, MetaPatch, Misfit, ModelCard, ModelDetail, ModelQuery, TagCount};
 use crate::error::{msg, AppResult};
 use crate::filing::{self, FileOutcome, FileRequest, PlanItem, Target};
+use crate::gcode::{self, GcodeInfo};
 use crate::inbox::{self, InboxItem};
 use crate::layout;
+use crate::preview::{self, FileInfo, Loc, ReadSeek, Source, ThumbPlan};
+use tauri::ipc::Response;
 use crate::recycle::recycle;
 use crate::scan::{self, ScanReport};
 use crate::settings::{self, Settings};
@@ -283,6 +286,153 @@ pub fn unignore(app: AppHandle, state: State<'_, AppState>, path: String) -> App
     catalog::remove_ignore(&state.db.lock().unwrap(), &inbox::path_key(Path::new(&path)))?;
     let _ = app.emit("inbox-changed", ());
     Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Previews (docs/spec.md, "Preview")
+
+fn ext_of(rel: &str) -> String {
+    layout::extension(rel.rsplit('/').next().unwrap_or(rel))
+}
+
+/// Opens a source for reading, checking it is a known file of a model or inside an inbox item.
+fn open_loc(state: &AppState, loc: &Loc) -> AppResult<Box<dyn ReadSeek>> {
+    match loc {
+        Loc::Store { model_id, rel } => {
+            let root = store_root(state)?;
+            let pf = catalog::preview_files(&state.db.lock().unwrap(), *model_id)?.ok_or_else(|| msg("No such model"))?;
+            if !pf.files.iter().any(|f| &f.rel == rel) {
+                return Err(msg("That file isn't part of this model"));
+            }
+            let path = Path::new(&root).join(&pf.library).join(&pf.folder).join(preview::safe_rel(rel)?);
+            Ok(Box::new(std::fs::File::open(path)?))
+        }
+        Loc::Inbox { path, inner } => {
+            let item = inbox_child(state, path)?;
+            preview::open_inbox(&item, inner)
+        }
+    }
+}
+
+fn loc_ext(loc: &Loc) -> String {
+    match loc {
+        Loc::Store { rel, .. } => ext_of(rel),
+        Loc::Inbox { inner, .. } => ext_of(inner),
+    }
+}
+
+fn plan_from(key: String, choose: impl FnOnce() -> Option<Source>) -> ThumbPlan {
+    match preview::cached_path(&key) {
+        Some(p) => ThumbPlan { key, cached: Some(p.to_string_lossy().into_owned()), source: None },
+        None => {
+            let source = choose();
+            ThumbPlan { key, cached: None, source }
+        }
+    }
+}
+
+/// One plan per model id, in order: the cached thumbnail, or what to render.
+#[tauri::command]
+pub async fn thumbnail_plans(state: State<'_, AppState>, model_ids: Vec<i64>) -> AppResult<Vec<ThumbPlan>> {
+    let root = PathBuf::from(store_root(&state)?);
+    let mut plans = Vec::with_capacity(model_ids.len());
+    for id in model_ids {
+        // Take what's needed from the catalog, then read files without holding its lock.
+        let pf = catalog::preview_files(&state.db.lock().unwrap(), id)?;
+        let Some(pf) = pf else {
+            plans.push(ThumbPlan { key: String::new(), cached: None, source: None });
+            continue;
+        };
+        let key = preview::thumb_key(pf.cover.as_deref(), &pf.files);
+        let dir = root.join(&pf.library).join(&pf.folder);
+        plans.push(plan_from(key, || {
+            let mut has_embedded = |f: &FileInfo| {
+                std::fs::File::open(dir.join(&f.rel))
+                    .ok()
+                    .and_then(|mut file| preview::embedded_image(&ext_of(&f.rel), &mut file).ok().flatten())
+                    .is_some()
+            };
+            preview::choose_cover(&pf.files, pf.cover.as_deref(), &mut has_embedded).map(|(rel, kind)| Source {
+                ext: ext_of(&rel),
+                loc: Loc::Store { model_id: id, rel },
+                kind,
+            })
+        }));
+    }
+    Ok(plans)
+}
+
+/// One plan per inbox item path, in order.
+#[tauri::command]
+pub async fn inbox_thumbnail_plans(state: State<'_, AppState>, paths: Vec<String>) -> AppResult<Vec<ThumbPlan>> {
+    let mut plans = Vec::with_capacity(paths.len());
+    for path in paths {
+        let item = inbox_child(&state, &path)?;
+        let files: Vec<FileInfo> = inbox::all_files(&item)?
+            .into_iter()
+            .map(|(rel, size, mtime)| FileInfo {
+                kind: layout::kind_of(rel.rsplit('/').next().unwrap_or(&rel)),
+                rel,
+                size: size as i64,
+                stamp: mtime.to_string(),
+            })
+            .collect();
+        let key = preview::thumb_key(Some(&format!("inbox:{}", inbox::path_key(&item))), &files);
+        plans.push(plan_from(key, || {
+            let mut has_embedded = |f: &FileInfo| {
+                preview::open_inbox(&item, &f.rel)
+                    .ok()
+                    .and_then(|mut r| preview::embedded_image(&ext_of(&f.rel), &mut r).ok().flatten())
+                    .is_some()
+            };
+            preview::choose_cover(&files, None, &mut has_embedded).map(|(rel, kind)| Source {
+                ext: ext_of(&rel),
+                loc: Loc::Inbox { path: path.clone(), inner: rel },
+                kind,
+            })
+        }));
+    }
+    Ok(plans)
+}
+
+/// A source file's raw bytes (for three.js and image decoding), sent as a binary response.
+#[tauri::command]
+pub async fn read_source(state: State<'_, AppState>, loc: Loc) -> AppResult<Response> {
+    Ok(Response::new(preview::read_all(open_loc(&state, &loc)?)?))
+}
+
+/// The picture embedded in a 3MF, G-code, .f3d or .blend file, as PNG or JPEG bytes.
+#[tauri::command]
+pub async fn read_embedded(state: State<'_, AppState>, loc: Loc) -> AppResult<Response> {
+    let mut r = open_loc(&state, &loc)?;
+    let bytes = preview::embedded_image(&loc_ext(&loc), &mut r)?.ok_or_else(|| msg("No embedded picture"))?;
+    Ok(Response::new(bytes))
+}
+
+#[tauri::command]
+pub async fn gcode_info(state: State<'_, AppState>, loc: Loc) -> AppResult<GcodeInfo> {
+    let mut r = open_loc(&state, &loc)?;
+    Ok(gcode::info(&mut r)?)
+}
+
+/// Stores a rendered thumbnail. The PNG is the raw request body; the key is the x-thumb-key header.
+#[tauri::command]
+pub fn save_thumbnail(request: tauri::ipc::Request<'_>) -> AppResult<String> {
+    let key = request.headers().get("x-thumb-key").and_then(|v| v.to_str().ok()).ok_or_else(|| msg("Missing thumbnail key"))?;
+    let tauri::ipc::InvokeBody::Raw(png) = request.body() else {
+        return Err(msg("Expected the PNG as the request body"));
+    };
+    Ok(preview::save_thumbnail(key, png)?.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub fn set_cover(state: State<'_, AppState>, model_id: i64, rel: Option<String>) -> AppResult<()> {
+    catalog::set_cover(&state.db.lock().unwrap(), model_id, rel.as_deref())
+}
+
+#[tauri::command]
+pub fn set_file_unit(state: State<'_, AppState>, model_id: i64, rel: String, unit: Option<String>) -> AppResult<()> {
+    catalog::set_file_unit(&state.db.lock().unwrap(), model_id, &rel, unit.as_deref())
 }
 
 /// Opens a folder in Explorer. Only paths inside the store root are allowed.

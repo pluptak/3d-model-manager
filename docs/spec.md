@@ -238,8 +238,9 @@ items: moved, not copied (copy → verify → delete the original).
   inbox tray under it.
 - **Search:** model name, file names, tags, notes, source URL and designer. Filters: library, tag and file
   type. *(default)*
-- **Model panel:** the 3D viewer, the file list, tags, notes, source URL, designer, G-code info for G-code
-  files, and actions.
+- **Model panel:** the 3D viewer, tags, source URL, designer, notes, G-code info for G-code files, the file
+  list, and actions. Source URL, designer and notes save 0.8 s after you stop typing, when you leave the
+  field, and when you switch to another model, so an edit is never lost.
 - **Model actions:** rename (renames the folder), move to another library (drag the tile onto a library in
   the sidebar), hide, delete, open the folder in Explorer *(default)*, open in slicer.
 - **Tags:** free-form, with autocomplete from tags already used.
@@ -256,25 +257,42 @@ A model's cover is the first of these that exists:
 4. an embedded thumbnail from a G-code, `.f3d` or `.blend` file;
 5. a file-type icon.
 
-You can pin any image or file as the cover instead. Renders are made with three.js inside the app and cached
-by content hash, so moving or renaming a file doesn't re-render it.
+You can pin any image or 3D file as the cover instead (the pin on a file row in the model panel; a G-code,
+`.f3d` or `.blend` file only when it has an embedded picture).
+
+- **How thumbnails are made.** The app decides the cover; the window renders it: meshes with three.js in a
+  neutral clay, photos cropped to fill the tile, embedded pictures shown whole. The 400 × 300 PNG is cached in
+  the local cache folder.
+- **The cache key** is a hash of the model's file list (path, size, and content hash or modified time) and its
+  pinned cover. A changed file or a new pin gives a new key and a new thumbnail; moving or renaming the model
+  keeps its thumbnail. The key also carries a renderer version, bumped whenever rendering changes.
+- **Only what's on screen** (and a little beyond) asks for a thumbnail, newest request first, one render at a
+  time; a render that takes over 20 seconds is given up and the tile keeps its icon.
+- **STL normals** in the file are ignored and recomputed from the triangles: some exporters write zero normals,
+  which would render black.
+- **Inbox items** get thumbnails the same way, from the files inside the item, zips included.
+- `.f3d` previews are read from the PNG in the file's `Previews` folder. `.blend` thumbnails are read from
+  uncompressed files only; a compressed `.blend` shows the icon.
 
 ### The 3D viewer
 
 - three.js with its STL, OBJ and 3MF loaders, and orbit controls (rotate, zoom, pan).
-- Shows every 3D part directly in the model folder, laid out side by side. Selecting a file in the file list
-  highlights it; files in subfolders show when you select them. *(default)*
-- Shows each part's bounding box, X × Y × Z, in mm.
-- OBJ files are read as mm. When the dimensions look wrong, you set that file's unit to cm, m or inch in the
-  model panel, and the catalog keeps the choice.
+- Shows every 3D part directly in the model folder, laid out side by side on a grid. Clicking a file in the file
+  list highlights it in the accent colour; files in subfolders show when you click them. *(default)*
+- STL and 3MF are Z-up (the print bed) and are stood upright; OBJ is Y-up by convention.
+- Shows each part's size as width × depth × height in mm.
+- OBJ files are read as mm. When the dimensions look wrong, you set that file's unit to cm, m or inch next to
+  its size, and the catalog keeps the choice.
+- Each viewer frees its WebGL context when it closes: Chromium allows about 16 and would otherwise drop the
+  thumbnail renderer's after enough models were opened.
 
 ### G-code
 
 - The thumbnail is the largest of the slicer's embedded `; thumbnail begin … ; thumbnail end` blocks. Most
-  are PNG; some slicers write JPG or QOI, and QOI needs a decoder.
-- Info comes from the comment header and footer: estimated print time, filament used, layer height, printer
-  model and filament type. PrusaSlicer, OrcaSlicer, Bambu Studio and Cura use different keys, so the parser
-  has a table per slicer.
+  are PNG; some slicers write JPG or QOI, and QOI is converted to PNG.
+- Info comes from the comment header and footer: estimated print time, filament used (g and m), layer height,
+  printer model, filament type and the slicer. PrusaSlicer, OrcaSlicer, Bambu Studio and Cura use different
+  keys, so each field has a list of keys in order of preference.
 - Only the first and last 1 MB of the file are read, because the PrusaSlicer family writes its settings at
   the end. *(default)*
 - No toolpath render.

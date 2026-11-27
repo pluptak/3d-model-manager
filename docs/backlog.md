@@ -3,14 +3,6 @@
 The v1 milestones still to build, in order (docs/spec.md, "v1 and later"). Each ends with the app
 running against the dev store and `ui-check` extended to cover it. Delete a milestone when it's done.
 
-## Milestone 3: previews
-
-- Thumbnail pipeline in the frontend: three.js offscreen renders of the largest mesh, photo resize, 3MF
-  embedded thumbnail, G-code/`.f3d`/`.blend` embedded thumbnails; cached by content hash in the cache dir.
-- Cover order and pinning.
-- 3D viewer in the model panel: STL/OBJ/3MF, all parts side by side, bounding box in mm, OBJ unit override.
-- G-code info parser (first and last 1 MB; per-slicer key table).
-
 ## Milestone 4: store operations
 
 - Libraries: create, rename, delete (empty only).

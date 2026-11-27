@@ -77,7 +77,24 @@ CREATE TABLE inbox_ignores (
 );
 "#;
 
+/// Per-file unit overrides for OBJ files, which carry no unit (docs/spec.md, "The 3D viewer").
+/// Keyed by path, not file row: file rows are replaced on every scan.
+const SCHEMA_V3: &str = r#"
+CREATE TABLE file_units (
+  model_id INTEGER NOT NULL REFERENCES models(id) ON DELETE CASCADE,
+  rel_path TEXT NOT NULL,
+  unit TEXT NOT NULL,
+  PRIMARY KEY (model_id, rel_path)
+);
+"#;
+
+pub const UNITS: &[&str] = &["mm", "cm", "m", "in"];
+
 const THREE_D_KINDS: &str = "('mesh','gcode','cad','source')";
+
+/// Per model: each file as "rel|size|hash-or-mtime", joined by \x1e, for the thumbnail key.
+const FILE_SIGNATURE: &str =
+    "(SELECT GROUP_CONCAT(f.rel_path || '|' || f.size || '|' || COALESCE(f.hash, f.mtime), char(30)) FROM files f WHERE f.model_id = m.id)";
 
 pub fn open(path: &Path) -> AppResult<Connection> {
     if let Some(dir) = path.parent() {
@@ -113,6 +130,10 @@ fn migrate(conn: &Connection) -> AppResult<()> {
     if version < 2 {
         conn.execute_batch(SCHEMA_V2)?;
         conn.pragma_update(None, "user_version", 2)?;
+    }
+    if version < 3 {
+        conn.execute_batch(SCHEMA_V3)?;
+        conn.pragma_update(None, "user_version", 3)?;
     }
     Ok(())
 }
@@ -210,6 +231,8 @@ pub struct ModelCard {
     pub three_d_count: i64,
     pub kinds: Vec<String>,
     pub tags: Vec<String>,
+    /// Changes whenever the files or the pinned cover change (preview::thumb_key).
+    pub thumb_key: String,
 }
 
 fn like_pattern(term: &str) -> String {
@@ -231,7 +254,8 @@ pub fn list_models(conn: &Connection, q: &ModelQuery) -> AppResult<Vec<ModelCard
                 (SELECT COUNT(*) FROM files f WHERE f.model_id = m.id),
                 (SELECT COUNT(*) FROM files f WHERE f.model_id = m.id AND f.kind IN {THREE_D_KINDS}),
                 (SELECT GROUP_CONCAT(DISTINCT f.kind) FROM files f WHERE f.model_id = m.id),
-                (SELECT GROUP_CONCAT(t.tag, char(31)) FROM tags t WHERE t.model_id = m.id)
+                (SELECT GROUP_CONCAT(t.tag, char(31)) FROM tags t WHERE t.model_id = m.id),
+                m.cover, {FILE_SIGNATURE}
          FROM models m JOIN libraries l ON l.id = m.library_id
          WHERE m.present = 1 AND l.present = 1 AND (? OR l.hidden = 0)"
     );
@@ -278,9 +302,85 @@ pub fn list_models(conn: &Connection, q: &ModelQuery) -> AppResult<Vec<ModelCard
             three_d_count: r.get(6)?,
             kinds: split_list(r.get(7)?, ','),
             tags: split_list(r.get(8)?, '\u{1f}'),
+            thumb_key: crate::preview::thumb_key_from_signature(
+                r.get::<_, Option<String>>(9)?.as_deref(),
+                r.get::<_, Option<String>>(10)?.as_deref(),
+            ),
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// What the cover choice needs for one model: its location, pinned cover and files.
+pub struct PreviewFiles {
+    pub library: String,
+    pub folder: String,
+    pub cover: Option<String>,
+    pub files: Vec<crate::preview::FileInfo>,
+}
+
+pub fn preview_files(conn: &Connection, id: i64) -> AppResult<Option<PreviewFiles>> {
+    let head = conn
+        .query_row(
+            "SELECT l.name, m.folder, m.cover FROM models m JOIN libraries l ON l.id = m.library_id
+             WHERE m.id = ?1 AND m.present = 1",
+            [id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)),
+        )
+        .optional()?;
+    let Some((library, folder, cover)) = head else { return Ok(None) };
+    let mut stmt = conn.prepare("SELECT rel_path, size, COALESCE(hash, mtime) FROM files WHERE model_id = ?1")?;
+    let files = stmt
+        .query_map([id], |r| {
+            let rel: String = r.get(0)?;
+            Ok(crate::preview::FileInfo {
+                kind: crate::layout::kind_of(rel.rsplit('/').next().unwrap_or(&rel)),
+                rel,
+                size: r.get(1)?,
+                stamp: r.get::<_, rusqlite::types::Value>(2).map(|v| match v {
+                    rusqlite::types::Value::Text(s) => s,
+                    rusqlite::types::Value::Integer(i) => i.to_string(),
+                    _ => String::new(),
+                })?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Some(PreviewFiles { library, folder, cover, files }))
+}
+
+pub fn has_file(conn: &Connection, id: i64, rel: &str) -> AppResult<bool> {
+    Ok(conn
+        .query_row("SELECT 1 FROM files WHERE model_id = ?1 AND rel_path = ?2", params![id, rel], |_| Ok(()))
+        .optional()?
+        .is_some())
+}
+
+/// Pins a file as the model's cover, or clears the pin with None.
+pub fn set_cover(conn: &Connection, id: i64, rel: Option<&str>) -> AppResult<()> {
+    if let Some(rel) = rel {
+        if !has_file(conn, id, rel)? {
+            return Err(crate::error::msg("That file isn't part of this model"));
+        }
+    }
+    conn.execute("UPDATE models SET cover = ?2 WHERE id = ?1", params![id, rel])?;
+    Ok(())
+}
+
+/// Sets an OBJ file's unit (mm, cm, m, in); None goes back to mm.
+pub fn set_file_unit(conn: &Connection, id: i64, rel: &str, unit: Option<&str>) -> AppResult<()> {
+    match unit.filter(|u| *u != "mm") {
+        Some(u) if UNITS.contains(&u) => {
+            conn.execute(
+                "INSERT OR REPLACE INTO file_units (model_id, rel_path, unit) VALUES (?1, ?2, ?3)",
+                params![id, rel, u],
+            )?;
+        }
+        Some(u) => return Err(crate::error::msg(format!("Unknown unit {u}"))),
+        None => {
+            conn.execute("DELETE FROM file_units WHERE model_id = ?1 AND rel_path = ?2", params![id, rel])?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]
@@ -290,6 +390,8 @@ pub struct FileRow {
     pub size: i64,
     pub mtime: i64,
     pub kind: String,
+    /// An OBJ unit override; None means millimetres.
+    pub unit: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -305,6 +407,7 @@ pub struct ModelDetail {
     pub notes: String,
     pub source_url: String,
     pub designer: String,
+    pub cover: Option<String>,
     pub tags: Vec<String>,
     pub files: Vec<FileRow>,
 }
@@ -312,7 +415,7 @@ pub struct ModelDetail {
 pub fn get_model(conn: &Connection, id: i64, include_hidden: bool, store_root: &str) -> AppResult<Option<ModelDetail>> {
     let head = conn
         .query_row(
-            "SELECT m.id, m.library_id, l.name, l.hidden, m.folder, m.issue, m.notes, m.source_url, m.designer
+            "SELECT m.id, m.library_id, l.name, l.hidden, m.folder, m.issue, m.notes, m.source_url, m.designer, m.cover
              FROM models m JOIN libraries l ON l.id = m.library_id
              WHERE m.id = ?1 AND m.present = 1 AND (?2 OR l.hidden = 0)",
             params![id, include_hidden],
@@ -327,25 +430,30 @@ pub fn get_model(conn: &Connection, id: i64, include_hidden: bool, store_root: &
                     r.get::<_, String>(6)?,
                     r.get::<_, String>(7)?,
                     r.get::<_, String>(8)?,
+                    r.get::<_, Option<String>>(9)?,
                 ))
             },
         )
         .optional()?;
-    let Some((id, library_id, library_name, hidden, folder, issue, notes, source_url, designer)) = head else {
+    let Some((id, library_id, library_name, hidden, folder, issue, notes, source_url, designer, cover)) = head else {
         return Ok(None);
     };
 
     let mut stmt = conn.prepare(
-        "SELECT rel_path, size, mtime, kind FROM files WHERE model_id = ?1 ORDER BY rel_path COLLATE NOCASE",
+        "SELECT f.rel_path, f.size, f.mtime, f.kind, u.unit FROM files f
+         LEFT JOIN file_units u ON u.model_id = f.model_id AND u.rel_path = f.rel_path
+         WHERE f.model_id = ?1 ORDER BY f.rel_path COLLATE NOCASE",
     )?;
     let files = stmt
-        .query_map([id], |r| Ok(FileRow { rel_path: r.get(0)?, size: r.get(1)?, mtime: r.get(2)?, kind: r.get(3)? }))?
+        .query_map([id], |r| {
+            Ok(FileRow { rel_path: r.get(0)?, size: r.get(1)?, mtime: r.get(2)?, kind: r.get(3)?, unit: r.get(4)? })
+        })?
         .collect::<Result<Vec<_>, _>>()?;
     let mut tag_stmt = conn.prepare("SELECT tag FROM tags WHERE model_id = ?1 ORDER BY tag")?;
     let tags = tag_stmt.query_map([id], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?;
 
     let path = Path::new(store_root).join(&library_name).join(&folder).to_string_lossy().into_owned();
-    Ok(Some(ModelDetail { id, library_id, library_name, hidden, folder, path, issue, notes, source_url, designer, tags, files }))
+    Ok(Some(ModelDetail { id, library_id, library_name, hidden, folder, path, issue, notes, source_url, designer, cover, tags, files }))
 }
 
 #[derive(Debug, Default, Deserialize)]

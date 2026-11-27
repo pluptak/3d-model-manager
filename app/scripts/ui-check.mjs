@@ -42,7 +42,7 @@ await app.screenshot(join(shots, "1-all-models.png"));
 
 const libs = await text("[data-library] .label");
 check("libraries listed, hidden one absent", JSON.stringify(libs) === JSON.stringify(["Household", "Miniatures", "Terrain", "Tools", "Unsorted"]), libs.join(", "));
-check("all models count", (await count(".tile")) === 16, `${await count(".tile")} tiles`);
+check("all models count", (await count(".tile")) === 19, `${await count(".tile")} tiles`);
 
 const misfitCount = await app.evaluate(`document.querySelector('.nav-item .count.warn')?.textContent`);
 check("misfits counted", misfitCount === "4", `count ${misfitCount}`);
@@ -75,9 +75,8 @@ await sleep(600);
 check("tag added and normalised", (await text(".tag-editor .chip")).join() === "dnd");
 check("tag appears in sidebar", (await text(".tag-cloud .chip")).some((t) => t.startsWith("dnd")));
 
+// Switch models straight after typing (no blur, under the autosave delay): the unmount flush saves.
 await app.type("#notes", "0.12 mm layers, no supports");
-await app.evaluate(`document.querySelector('#notes').blur()`);
-await sleep(400);
 await app.click('.tile[data-model="Knight"]');
 await app.waitFor(`document.querySelector('.panel h2')?.textContent === 'Knight'`);
 await app.click('.tile[data-model="Goblin"]');
@@ -99,12 +98,82 @@ await app.screenshot(join(shots, "4-misfits.png"));
 await app.click(".nav-item");
 await sleep(400);
 
-// ---------------------------------------------------------------- milestone 2: inbox and filing
 const devData = join(appDir, "dev-data");
+const files = (dir) => (existsSync(dir) ? readdirSync(dir, { recursive: true }).map((f) => String(f).replace(/\\/g, "/")).sort() : []);
+
+// ---------------------------------------------------------------- milestone 3: previews
+const tileImg = (name) => `.tile[data-model="${name}"] .thumb img`;
+const openModel = async (name) => {
+  await app.click(`.tile[data-model="${name}"]`);
+  await app.waitFor(`document.querySelector('.panel h2')?.textContent === ${JSON.stringify(name)}`);
+};
+const dims = () => text(".dims .dims-value");
+
+for (const name of ["Desk tidy", "Spool holder print", "Knight", "Goblin", "Reference photos", "DnD", "Wall hook", "Benchy"]) {
+  await app.center(`.tile[data-model="${name}"]`); // scrolls it into view
+  try {
+    await app.waitFor(`!!document.querySelector(${JSON.stringify(tileImg(name))})`, 30000);
+    check(`thumbnail shown: ${name}`, true);
+  } catch {
+    check(`thumbnail shown: ${name}`, false);
+  }
+}
+const cached = files(join(devData, "appdata", "cache", "thumbs")).filter((f) => f.endsWith(".png"));
+check("thumbnails cached as PNG files", cached.length >= 8, `${cached.length} cached`);
+await app.evaluate(`document.querySelector('.grid').scrollTop = 0`);
+await sleep(300);
+await app.screenshot(join(shots, "9-thumbnails.png"));
+
+await openModel("Knight");
+await app.waitFor(`document.querySelectorAll('.dims li').length === 1`, 20000);
+check("viewer: Knight measures 22 × 22 × 38 mm", (await dims()).join() === "22.0 × 22.0 × 38.0 mm", (await dims()).join());
+
+await openModel("Desk tidy");
+await app.waitFor(`document.querySelectorAll('.dims li').length === 1`, 20000);
+check("viewer: 3MF loads standing up, 90 × 60 × 70 mm", (await dims()).join() === "90.0 × 60.0 × 70.0 mm", (await dims()).join());
+
+await openModel("Goblin");
+await app.waitFor(`document.querySelectorAll('.dims li').length === 2`, 20000);
+check("viewer: only the parts directly in the folder", JSON.stringify(await text(".dims .dims-name")) === JSON.stringify(["goblin_base.stl", "goblin_body.stl"]));
+await app.click('[data-file="supported/goblin_supported.stl"]');
+await app.waitFor(`document.querySelectorAll('.dims li').length === 3`, 20000);
+check("viewer: a selected subfolder file joins, highlighted", (await app.evaluate(`document.querySelector('.dims li.selected')?.dataset.part`)) === "supported/goblin_supported.stl");
+await sleep(400);
+await app.screenshot(join(shots, "10-viewer-goblin.png"));
+
+// Pinning a cover gives a new thumbnail; unpinning brings the old one back.
+const before = await app.evaluate(`document.querySelector(${JSON.stringify(tileImg("Goblin"))})?.src`);
+await app.click('[aria-label="Use goblin_body.stl as cover"]');
+await app.waitFor(`(() => { const s = document.querySelector(${JSON.stringify(tileImg("Goblin"))})?.src; return s && s !== ${JSON.stringify(before)}; })()`, 30000);
+check("pinned cover: the tile re-renders", true);
+check("pinned cover: badge shown", (await text('[data-file="goblin_body.stl"] .cover-badge')).join() === "Cover");
+await app.click('[aria-label="Unpin goblin_body.stl as cover"]');
+await app.waitFor(`document.querySelector(${JSON.stringify(tileImg("Goblin"))})?.src === ${JSON.stringify(before)}`, 30000);
+check("unpinned: back to the photo cover", true);
+
+await openModel("Wall hook");
+await app.waitFor(`document.querySelectorAll('.dims li').length === 1`, 20000);
+await app.evaluate(`(() => { const s = document.querySelector('.dims select'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'm'); s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+await app.waitFor(`document.querySelector('.dims .dims-value')?.textContent === '50.0 × 20.0 × 80.0 mm'`, 20000);
+check("OBJ in metres: unit set to m gives 50 × 20 × 80 mm", true);
+await app.screenshot(join(shots, "11-wall-hook-metres.png"));
+
+await openModel("Benchy");
+await app.waitFor(`!!document.querySelector('.gcode-card dl') && !!document.querySelector('.gcode-card img')`, 20000);
+const gcodeText = await app.evaluate(`document.querySelector('.gcode-card dl').textContent`);
+for (const want of ["1h 35m", "21.4 g", "PLA", "0.2 mm", "MK4", "PrusaSlicer 2.8.1"]) {
+  check(`G-code info shows ${want}`, gcodeText.includes(want));
+}
+await app.screenshot(join(shots, "12-benchy-gcode.png"));
+await app.click(".panel-close");
+
+await app.waitFor(`document.querySelectorAll('.inbox-row .inbox-thumb').length === 3`, 30000);
+check("inbox items show thumbnails (file, folder, zip)", true);
+
+// ---------------------------------------------------------------- milestone 2: inbox and filing
 const store = join(devData, "store");
 const inboxDir = join(devData, "inbox");
 const recycleDir = join(devData, "recycle");
-const files = (dir) => (existsSync(dir) ? readdirSync(dir, { recursive: true }).map((f) => String(f).replace(/\\/g, "/")).sort() : []);
 const dropIn = (name, content = "solid test\nendsolid test\n") => {
   const p = join(inboxDir, name);
   writeFileSync(p, content);

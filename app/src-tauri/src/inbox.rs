@@ -184,6 +184,29 @@ pub fn zip_entries(path: &Path) -> AppResult<Vec<ZipEntry>> {
     Ok(out)
 }
 
+/// Every file of an item (not just 3D files), as (relative path, size, modified ms), for previews.
+pub fn all_files(path: &Path) -> AppResult<Vec<(String, u64, i64)>> {
+    let meta = fs::metadata(path)?;
+    if meta.is_dir() {
+        return Ok(WalkDir::new(path)
+            .min_depth(1)
+            .into_iter()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_file() && !layout::is_ignored_file(&e.file_name().to_string_lossy()))
+            .filter_map(|e| {
+                let md = e.metadata().ok()?;
+                let rel = e.path().strip_prefix(path).ok()?.to_string_lossy().replace('\\', "/");
+                Some((rel, md.len(), mtime_ms(&md)))
+            })
+            .collect());
+    }
+    if layout::extension(&file_name(path)) == "zip" {
+        let modified = mtime_ms(&meta);
+        return Ok(zip_entries(path)?.into_iter().map(|e| (e.rel, e.size, modified)).collect());
+    }
+    Ok(vec![(file_name(path), meta.len(), mtime_ms(&meta))])
+}
+
 /// A content fingerprint for the ignore list: the file's hash, or for a folder a hash over its
 /// files' relative paths and hashes.
 pub fn fingerprint(path: &Path) -> AppResult<String> {

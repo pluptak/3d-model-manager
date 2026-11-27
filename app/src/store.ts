@@ -76,8 +76,10 @@ type AppState = {
   setKind: (kind: string | null) => void;
   setShowHidden: (on: boolean) => void;
   select: (id: number | null) => Promise<void>;
-  saveMeta: (patch: { notes?: string; sourceUrl?: string; designer?: string }) => Promise<void>;
+  saveMeta: (modelId: number, patch: { notes?: string; sourceUrl?: string; designer?: string }) => Promise<void>;
   saveTags: (tags: string[]) => Promise<void>;
+  setCover: (rel: string | null) => Promise<void>;
+  setFileUnit: (rel: string, unit: string | null) => Promise<void>;
   saveSettings: (settings: Settings) => Promise<boolean>;
   rescan: () => Promise<void>;
   openSettings: (open: boolean) => void;
@@ -268,24 +270,49 @@ export const useApp = create<AppState>((set, get) => ({
     }
   },
 
-  saveMeta: async (patch) => {
-    const { detail } = get();
-    if (!detail) return;
+  // Saves name their model explicitly and only touch `detail` if the panel still shows that model:
+  // a save can finish after the person has moved on to another one.
+  saveMeta: async (modelId, patch) => {
     try {
-      await api.updateModelMeta(detail.id, patch);
-      set({ detail: { ...detail, ...patch } });
+      await api.updateModelMeta(modelId, patch);
+      const now = get().detail;
+      if (now?.id === modelId) set({ detail: { ...now, ...patch } });
     } catch (err) {
       get().toast(errorText(err), "error");
     }
   },
 
   saveTags: async (tags) => {
+    const modelId = get().detail?.id;
+    if (modelId === undefined) return;
+    try {
+      const saved = await api.setModelTags(modelId, tags);
+      const now = get().detail;
+      if (now?.id === modelId) set({ detail: { ...now, tags: saved } });
+      void get().refresh();
+    } catch (err) {
+      get().toast(errorText(err), "error");
+    }
+  },
+
+  // Both change what the panel and tiles show, so they refresh: a new cover gives a new thumbKey.
+  setCover: async (rel) => {
     const { detail } = get();
     if (!detail) return;
     try {
-      const saved = await api.setModelTags(detail.id, tags);
-      set({ detail: { ...detail, tags: saved } });
-      void get().refresh();
+      await api.setCover(detail.id, rel);
+      await get().refresh();
+    } catch (err) {
+      get().toast(errorText(err), "error");
+    }
+  },
+
+  setFileUnit: async (rel, unit) => {
+    const { detail } = get();
+    if (!detail) return;
+    try {
+      await api.setFileUnit(detail.id, rel, unit);
+      await get().refresh();
     } catch (err) {
       get().toast(errorText(err), "error");
     }

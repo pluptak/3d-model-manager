@@ -25,6 +25,7 @@ const PATHS: Record<string, string> = {
   chevronUp: "M18 15l-6-6-6 6",
   archive: "M21 8v13H3V8M1 3h22v5H1zM10 12h4",
   inbox: "M22 12h-6l-2 3h-4l-2-3H2M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z",
+  pin: "M12 17v5M9 10.76V6h6v4.76l2.4 3.24H6.6zM8 6h8M10 2h4v4h-4z",
 };
 
 export function Icon({ name, size = 16, className }: { name: keyof typeof PATHS | string; size?: number; className?: string }) {

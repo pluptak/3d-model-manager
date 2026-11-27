@@ -10,9 +10,11 @@ mod catalog;
 mod commands;
 mod error;
 mod filing;
+mod gcode;
 mod inbox;
 mod layout;
 mod paths;
+mod preview;
 mod recycle;
 mod scan;
 mod settings;
@@ -54,6 +56,10 @@ fn main() {
             let watcher = watch::InboxWatcher::new(app.handle().clone());
             watcher.watch(&inboxes);
             app.manage(watcher);
+            // The page loads cached thumbnails through the asset protocol; only that folder is readable.
+            let thumbs = preview::thumbs_dir();
+            std::fs::create_dir_all(&thumbs)?;
+            app.asset_protocol_scope().allow_directory(&thumbs, false)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -76,6 +82,14 @@ fn main() {
             commands::ignore_items,
             commands::list_ignored,
             commands::unignore,
+            commands::thumbnail_plans,
+            commands::inbox_thumbnail_plans,
+            commands::read_source,
+            commands::read_embedded,
+            commands::gcode_info,
+            commands::save_thumbnail,
+            commands::set_cover,
+            commands::set_file_unit,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -1,0 +1,331 @@
+// G-code print info and embedded thumbnails (docs/spec.md, "G-code").
+//
+// Only the first and last 1 MB are read: slicers put thumbnails and a summary in the header, and
+// the PrusaSlicer family writes its settings at the end. Keys differ per slicer, so each field has
+// a list of the keys PrusaSlicer, OrcaSlicer, Bambu Studio and Cura use, in order of preference.
+
+use base64::Engine;
+use serde::Serialize;
+use std::io::{self, Read, Seek, SeekFrom};
+
+const CHUNK: u64 = 1 << 20;
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GcodeInfo {
+    pub slicer: Option<String>,
+    pub print_seconds: Option<u64>,
+    pub filament_grams: Option<f64>,
+    pub filament_meters: Option<f64>,
+    pub layer_height: Option<f64>,
+    pub printer: Option<String>,
+    pub material: Option<String>,
+    /// The largest embedded thumbnail's size, if there is one.
+    pub thumbnail: Option<(u32, u32)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThumbFormat {
+    Png,
+    Jpg,
+    Qoi,
+}
+
+#[derive(Debug, Clone)]
+pub struct Thumbnail {
+    pub width: u32,
+    pub height: u32,
+    pub format: ThumbFormat,
+    pub data: Vec<u8>,
+}
+
+/// The text a parse looks at: the whole file when it's small, else the first and last 1 MB.
+pub fn head_and_tail<R: Read + Seek + ?Sized>(r: &mut R) -> io::Result<String> {
+    let len = r.seek(SeekFrom::End(0))?;
+    r.seek(SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    if len <= 2 * CHUNK {
+        r.read_to_end(&mut bytes)?;
+    } else {
+        (&mut *r).take(CHUNK).read_to_end(&mut bytes)?;
+        bytes.push(b'\n');
+        r.seek(SeekFrom::Start(len - CHUNK))?;
+        (&mut *r).take(CHUNK).read_to_end(&mut bytes)?;
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// "1d 2h 35m 10s" → seconds.
+pub fn parse_duration(s: &str) -> Option<u64> {
+    let mut total = 0u64;
+    let mut any = false;
+    for token in s.split_whitespace() {
+        let (num, unit) = token.split_at(token.find(|c: char| !c.is_ascii_digit()).unwrap_or(token.len()));
+        let n: u64 = num.parse().ok()?;
+        total += n * match unit {
+            "d" => 86400,
+            "h" => 3600,
+            "m" => 60,
+            "s" | "" => 1,
+            _ => return None,
+        };
+        any = true;
+    }
+    any.then_some(total)
+}
+
+/// "21.4, 3.2" → 24.6; "2.5m" → 2.5.
+fn parse_sum(s: &str) -> Option<f64> {
+    let mut total = 0.0;
+    let mut any = false;
+    for part in s.split(',') {
+        let p = part.trim().trim_end_matches('m').trim();
+        if p.is_empty() {
+            continue;
+        }
+        total += p.parse::<f64>().ok()?;
+        any = true;
+    }
+    any.then_some(total)
+}
+
+fn first_value(s: &str) -> Option<String> {
+    let v = s.split([';', ',']).next()?.trim().trim_matches('"').trim();
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+/// Parses comment lines for info and thumbnails.
+pub fn parse(text: &str) -> (GcodeInfo, Vec<Thumbnail>) {
+    let mut info = GcodeInfo::default();
+    let mut printer_rank = usize::MAX;
+    let mut thumbs = Vec::new();
+    let mut current: Option<(u32, u32, ThumbFormat, String)> = None;
+
+    for raw in text.lines() {
+        let line = raw.trim();
+        if !line.starts_with(';') {
+            continue;
+        }
+        let body = line.trim_start_matches(';').trim();
+
+        if let Some((w, h, format, b64)) = current.as_mut() {
+            if body.starts_with("thumbnail") && body.contains(" end") {
+                let data = base64::engine::general_purpose::STANDARD.decode(b64.as_bytes()).unwrap_or_default();
+                if !data.is_empty() {
+                    thumbs.push(Thumbnail { width: *w, height: *h, format: *format, data });
+                }
+                current = None;
+            } else {
+                b64.push_str(body);
+            }
+            continue;
+        }
+        if let Some(rest) = body.strip_prefix("thumbnail") {
+            // "thumbnail begin 300x300 1234", "thumbnail_JPG begin …", "thumbnail_QOI begin …"
+            let (tag, after) = rest.split_once(" begin ").unwrap_or(("", ""));
+            if !after.is_empty() || rest.contains(" begin") {
+                let format = match tag {
+                    "_JPG" => ThumbFormat::Jpg,
+                    "_QOI" => ThumbFormat::Qoi,
+                    _ => ThumbFormat::Png,
+                };
+                let dims = after.split_whitespace().next().unwrap_or("");
+                let (w, h) = dims.split_once('x').unwrap_or(("0", "0"));
+                current = Some((w.parse().unwrap_or(0), h.parse().unwrap_or(0), format, String::new()));
+                continue;
+            }
+        }
+
+        // Bambu puts several "key: value" pairs on one line, separated by ';'.
+        for segment in body.split("; ") {
+            let segment = segment.trim();
+            if let Some(rest) = segment.strip_prefix("generated by ") {
+                info.slicer.get_or_insert_with(|| rest.split(" on ").next().unwrap_or(rest).trim().to_string());
+                continue;
+            }
+            if let Some(rest) = segment.strip_prefix("Generated with Cura_SteamEngine ") {
+                info.slicer.get_or_insert_with(|| format!("Cura {}", rest.trim()));
+                continue;
+            }
+            if let Some(rest) = segment.strip_prefix("BambuStudio ") {
+                info.slicer.get_or_insert_with(|| format!("Bambu Studio {}", rest.trim()));
+                continue;
+            }
+            let (key, value) = match segment.split_once(" = ") {
+                Some(kv) => kv,
+                None => match segment.split_once(':') {
+                    Some(kv) => kv,
+                    None => continue,
+                },
+            };
+            let key = key.trim().to_ascii_lowercase();
+            let value = value.trim();
+            match key.as_str() {
+                "estimated printing time (normal mode)" | "total estimated time" | "estimated printing time" => {
+                    if info.print_seconds.is_none() {
+                        info.print_seconds = parse_duration(value);
+                    }
+                }
+                "time" => {
+                    if info.print_seconds.is_none() {
+                        info.print_seconds = value.parse().ok();
+                    }
+                }
+                "filament used [g]" | "total filament weight [g]" | "filament weight [g]" => {
+                    if info.filament_grams.is_none() {
+                        info.filament_grams = parse_sum(value).filter(|g| *g > 0.0);
+                    }
+                }
+                "filament used [mm]" => {
+                    if info.filament_meters.is_none() {
+                        info.filament_meters = parse_sum(value).map(|mm| mm / 1000.0);
+                    }
+                }
+                "filament used [m]" | "filament used" => {
+                    if info.filament_meters.is_none() {
+                        info.filament_meters = parse_sum(value);
+                    }
+                }
+                "layer_height" | "layer height" => {
+                    if info.layer_height.is_none() {
+                        info.layer_height = value.parse().ok();
+                    }
+                }
+                "printer_model" | "target_machine.name" | "printer_settings_id" | "machine_name" => {
+                    let rank = ["printer_model", "target_machine.name", "machine_name", "printer_settings_id"]
+                        .iter()
+                        .position(|k| *k == key)
+                        .unwrap_or(9);
+                    if rank < printer_rank {
+                        if let Some(v) = first_value(value) {
+                            info.printer = Some(v);
+                            printer_rank = rank;
+                        }
+                    }
+                }
+                "filament_type" => {
+                    if info.material.is_none() {
+                        info.material = first_value(value);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    info.thumbnail = largest(&thumbs).map(|t| (t.width, t.height));
+    (info, thumbs)
+}
+
+fn largest(thumbs: &[Thumbnail]) -> Option<&Thumbnail> {
+    thumbs.iter().max_by_key(|t| (t.width as u64) * (t.height as u64))
+}
+
+pub fn info<R: Read + Seek + ?Sized>(r: &mut R) -> io::Result<GcodeInfo> {
+    Ok(parse(&head_and_tail(r)?).0)
+}
+
+/// The largest embedded thumbnail as PNG or JPEG bytes (QOI is converted to PNG).
+pub fn thumbnail<R: Read + Seek + ?Sized>(r: &mut R) -> io::Result<Option<Vec<u8>>> {
+    let (_, thumbs) = parse(&head_and_tail(r)?);
+    let Some(t) = largest(&thumbs) else { return Ok(None) };
+    Ok(match t.format {
+        ThumbFormat::Png | ThumbFormat::Jpg => Some(t.data.clone()),
+        ThumbFormat::Qoi => qoi::decode_to_vec(&t.data).ok().and_then(|(header, pixels)| {
+            crate::preview::encode_png(header.width, header.height, header.channels.as_u8(), &pixels, false).ok()
+        }),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PRUSA: &str = "; generated by PrusaSlicer 2.8.1 on 2026-11-20 at 10:00:00 UTC
+; thumbnail begin 16x12 12
+; iVBORw0KGgo=
+; thumbnail end
+; thumbnail begin 32x24 12
+; iVBORw0KGgo=
+; thumbnail end
+G28
+; estimated printing time (normal mode) = 1h 35m 0s
+; filament used [mm] = 7123.40
+; filament used [g] = 21.40
+; layer_height = 0.2
+; printer_model = MK4
+; printer_settings_id = Original Prusa MK4 Input Shaper 0.4 nozzle
+; filament_type = PLA
+";
+
+    const BAMBU: &str = "; HEADER_BLOCK_START
+; BambuStudio 01.09.00.70
+; model printing time: 1h 2m 3s; total estimated time: 1h 9m 52s
+; total layer number: 100
+; total filament weight [g] : 12.34,3.21
+; HEADER_BLOCK_END
+; layer_height = 0.16
+; printer_model = Bambu Lab P1S
+; filament_type = PETG;PLA
+";
+
+    const CURA: &str = ";FLAVOR:Marlin
+;TIME:5700
+;Filament used: 2.5m
+;Layer height: 0.12
+;Generated with Cura_SteamEngine 5.7.0
+;TARGET_MACHINE.NAME:Creality Ender-3
+";
+
+    #[test]
+    fn reads_prusaslicer() {
+        let (info, thumbs) = parse(PRUSA);
+        assert_eq!(info.slicer.as_deref(), Some("PrusaSlicer 2.8.1"));
+        assert_eq!(info.print_seconds, Some(95 * 60));
+        assert_eq!(info.filament_grams, Some(21.4));
+        assert!((info.filament_meters.unwrap() - 7.1234).abs() < 1e-9);
+        assert_eq!(info.layer_height, Some(0.2));
+        assert_eq!(info.printer.as_deref(), Some("MK4"));
+        assert_eq!(info.material.as_deref(), Some("PLA"));
+        assert_eq!(thumbs.len(), 2);
+        assert_eq!(info.thumbnail, Some((32, 24)));
+        assert_eq!(&thumbs[0].data[..4], b"\x89PNG");
+    }
+
+    #[test]
+    fn reads_bambu_studio() {
+        let (info, _) = parse(BAMBU);
+        assert_eq!(info.slicer.as_deref(), Some("Bambu Studio 01.09.00.70"));
+        assert_eq!(info.print_seconds, Some(3600 + 9 * 60 + 52));
+        assert!((info.filament_grams.unwrap() - 15.55).abs() < 1e-9);
+        assert_eq!(info.layer_height, Some(0.16));
+        assert_eq!(info.printer.as_deref(), Some("Bambu Lab P1S"));
+        assert_eq!(info.material.as_deref(), Some("PETG"));
+    }
+
+    #[test]
+    fn reads_cura() {
+        let (info, _) = parse(CURA);
+        assert_eq!(info.slicer.as_deref(), Some("Cura 5.7.0"));
+        assert_eq!(info.print_seconds, Some(5700));
+        assert_eq!(info.filament_meters, Some(2.5));
+        assert_eq!(info.layer_height, Some(0.12));
+        assert_eq!(info.printer.as_deref(), Some("Creality Ender-3"));
+    }
+
+    #[test]
+    fn reads_only_head_and_tail_of_big_files() {
+        let mut text = String::from("; filament_type = PLA\n");
+        text.push_str(&"G1 X1 Y1\n".repeat(400_000)); // ~3.6 MB of moves
+        text.push_str("; layer_height = 0.28\n");
+        let info = info(&mut io::Cursor::new(text.into_bytes())).unwrap();
+        assert_eq!(info.material.as_deref(), Some("PLA"));
+        assert_eq!(info.layer_height, Some(0.28));
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(parse_duration("1d 2h 3m 4s"), Some(93784));
+        assert_eq!(parse_duration("35m 10s"), Some(2110));
+        assert_eq!(parse_duration("soon"), None);
+    }
+}

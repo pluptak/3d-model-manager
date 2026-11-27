@@ -67,6 +67,12 @@ user concrete steps.
   are renames. Filing writes only new files (`create_new`) and rolls back exactly what it created on any
   failure (`filing.rs`; its tests hold this).
 - Settings and the catalog are written atomically (temp file + rename, SQLite WAL).
+- **Thumbnails are cached by a key that doesn't see rendering code.** When you change how `src/preview/`
+  renders, bump `THUMB_VERSION` in `preview.rs`, or old thumbnails keep showing.
+- **A text field in the panel saves from a ref, by model id** (`useAutosave` in `ModelPanel.tsx`): debounced,
+  on blur and on unmount. Store actions that finish after an `await` must check the panel still shows the
+  same model before touching `detail`.
+- **Free WebGL contexts** (`forceContextLoss`) when a viewer closes; Chromium keeps ~16 and drops the oldest.
 
 ## Docs
 
