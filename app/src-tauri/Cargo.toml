@@ -1,0 +1,27 @@
+[package]
+name = "model-manager"
+version = "0.1.0"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-drag = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.37", features = ["bundled", "backup"] }
+blake3 = "1"
+walkdir = "2"
+thiserror = "2"
+zip = "2"
+trash = "5"
+notify = "8"
+png = "0.17"
+qoi = "0.4"
+base64 = "0.22"
+
+[dev-dependencies]
+tempfile = "3"
