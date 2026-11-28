@@ -969,13 +969,38 @@ body.dragging * {
 /* ---------- inbox tray ---------- */
 
 .tray {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 290px;
+  max-height: calc(100% - 160px);
   flex: none;
   border-top: 1px solid var(--line-strong);
   background: var(--surface);
   min-height: 0;
+}
+
+/* The tray's top edge: drag to resize. */
+.tray-resize {
+  position: absolute;
+  top: -4px;
+  left: 0;
+  right: 0;
+  height: 8px;
+  cursor: row-resize;
+  z-index: 2;
+}
+
+.tray-resize:hover,
+.tray-resize:focus-visible,
+body.resizing .tray-resize {
+  background: linear-gradient(transparent 3px, var(--accent) 3px, var(--accent) 5px, transparent 5px);
+  outline: none;
+}
+
+body.resizing {
+  cursor: row-resize;
+  user-select: none;
 }
 
 .tray-head {
@@ -1162,12 +1187,9 @@ body.dragging * {
   background: color-mix(in srgb, var(--ink) 5%, transparent);
 }
 
+/* A zip's parts can be looked at, not dragged. */
 .part-line.static {
-  cursor: default;
-}
-
-.part-line.static:hover {
-  background: none;
+  cursor: pointer;
 }
 
 .inbox-part.selected > .part-line {
@@ -1941,4 +1963,78 @@ body.dragging * {
 
 .tidy-failed li {
   color: var(--danger);
+}
+
+/* ---------- inbox item in the side panel ---------- */
+
+.panel-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.inbox-row.previewed > .inbox-line,
+.inbox-part.previewed > .part-line {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* ---------- details from the source URL ---------- */
+
+.input-with-button {
+  display: flex;
+  gap: 6px;
+}
+
+.input-with-button input {
+  flex: 1;
+}
+
+.input-with-button .ghost-button {
+  flex: none;
+  white-space: nowrap;
+}
+
+.dialog.source-review {
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 64px);
+  overflow-y: auto;
+}
+
+.source-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+
+.source-field .check-line {
+  flex-wrap: wrap;
+}
+
+.source-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.source-tags button.chip {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.source-tags button.chip.active {
+  color: var(--accent);
+}
+
+.source-description {
+  max-height: 160px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  color: var(--muted);
 }

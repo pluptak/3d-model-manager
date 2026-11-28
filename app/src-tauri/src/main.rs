@@ -14,6 +14,7 @@ mod filing;
 mod gcode;
 mod inbox;
 mod layout;
+mod merge;
 mod ops;
 mod orphans;
 mod paths;
@@ -21,6 +22,7 @@ mod preview;
 mod recycle;
 mod scan;
 mod settings;
+mod source;
 mod tidy;
 mod watch;
 
@@ -129,6 +131,8 @@ fn main() {
             commands::list_tags,
             commands::list_misfits,
             commands::open_in_explorer,
+            commands::show_in_explorer,
+            commands::fetch_source,
             commands::list_inbox,
             commands::plan_filing,
             commands::file_items,
@@ -149,6 +153,7 @@ fn main() {
             commands::delete_library,
             commands::rename_model,
             commands::move_model,
+            commands::merge_models,
             commands::hide_model,
             commands::trash_model,
             commands::list_trash,

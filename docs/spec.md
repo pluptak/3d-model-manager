@@ -185,12 +185,19 @@ A rename or move done in the app never goes through these steps: the app updates
   you extract those yourself.
 - **The tray.** The inbox is a tray docked under the model grid, so its items can be dragged onto a library
   in the sidebar, onto the open library's grid, or onto a model tile above it. The grid fills the space
-  above the tray however few models it shows, so the tray always sits at the bottom of the window. The sidebar's Inbox entry shows the item count and opens
+  above the tray however few models it shows, so the tray always sits at the bottom of the window. Its top
+  edge drags to make it taller or shorter (the grid keeps at least 160 px), double-click gives the usual
+  height back, and the height is remembered on this PC. The sidebar's Inbox entry shows the item count and opens
   or closes the tray. It lists everything that's there, newest first by modified time. There is no "only
   new" filter: the backlog is work to clear.
 - Each item shows a thumbnail, name, type, size and date. Zips and folders open to show their 3D files as a
   tree of the folders and files inside. Click selects, Ctrl+click and Shift+click select more, and dragging a
   selected item drags them all.
+- **A closer look.** A plain click on an item, or on a part of one (a zip's parts too), also shows it in the
+  side panel, where a model would be: the 3D viewer with its meshes side by side (the first 12; the rest one at
+  a time from the file list), each one's size, and its 3D files. "Show in Explorer" opens its folder with it
+  selected. Nothing there files or changes anything: it's dragged from the tray as usual. Selecting a model
+  takes the panel back.
 - **Parts of a folder.** A download often holds several unrelated models. Inside an opened folder item,
   every folder and file is a *part*: it has its own thumbnail, and is selected (Shift+click picks a range
   among its siblings) and dragged like an item, so it is filed as a model of its own (a folder like a folder
@@ -263,6 +270,20 @@ With several items, the prompt offers "Do this for the remaining clashes". *(def
 Files and folders dropped from any Explorer window onto a library or a model are filed exactly like inbox
 items: moved, not copied (copy → verify → delete the original).
 
+### Details from the source URL
+
+- Next to the source URL in the model panel, **Fetch details** reads the page for the model's title, designer,
+  tags and description. *(default)*
+- Printables and MakerWorld are read through their public APIs, which give all four. Any other page is read
+  for its schema.org data and meta tags (`og:title`, `og:description`, `author`); Thingiverse gives the title,
+  designer and description this way, but no tags.
+- The app names itself to the site. A site that refuses apps (Thingiverse often does) is reported as such, and
+  you fill the fields in by hand; it's never worked around.
+- What it found is shown for review, and nothing is saved until **Save**: rename the model to the title
+  (editable), the designer, each tag (click to leave one out), and the description added to the notes. What
+  would replace something already typed, such as a different designer, starts unticked. Tags are normalised
+  as when typed, and the description is cut at about 2000 characters.
+
 ### Source URL detection (later)
 
 - When a filed file or zip carries a `Zone.Identifier` stream (Windows writes one on download), the app
@@ -270,7 +291,7 @@ items: moved, not copied (copy → verify → delete the original).
 - Title and designer come from 3MF metadata where present (MakerWorld and Bambu Studio projects).
 - Nothing is saved silently. The new model shows a bar, "Source detected: printables.com/model/… — Keep /
   Edit / Discard". Filing isn't held up, and unanswered ones wait under a "Source to confirm" filter.
-- Until then (in v1), you type or paste the source URL and designer yourself.
+- Until then, you paste the source URL yourself, and "Fetch details" fills in the rest.
 
 ## Browsing the store
 
@@ -292,7 +313,26 @@ items: moved, not copied (copy → verify → delete the original).
 - **Model actions:** open in slicer, open the folder in Explorer *(default)*, rename (renames the folder), move
   to another library, hide, delete. They're on a tile's right-click menu and the panel's "…" button; "Open in
   slicer" and "Open folder" are also buttons in the panel. Dragging a tile onto a library moves it there. When
-  the name is taken in the target library, the app asks before moving it as "Name (2)".
+  the name is taken in the target library, the app asks before moving it as "Name (2)". Dragging a tile onto
+  another tile merges it into that model (see "Merging models").
+
+### Merging models
+
+Two models that are really one, say two halves of a download filed apart, are merged by dragging one tile
+onto the other. The app asks first.
+
+- The model dropped on keeps its name, folder and library; the dragged one's files move into it with their
+  folder structure, wherever the two models are. Both are in the store, so each file is a rename on the share,
+  never a copy.
+- A file whose path is taken is compared by hash: an identical one is kept once (the dragged model's copy is
+  deleted at the end), and a different one is saved as `name (2).ext`.
+- Tags are combined. Source URL, designer and cover are taken from the dragged model where the kept one has
+  none. Its notes are added under "From <name>:", along with a source or designer that differs from the kept
+  one's, so nothing typed is lost. Per-file OBJ units come along.
+- The dragged model's emptied folder is removed (clutter like `Thumbs.db` with it), and its catalog row is
+  deleted; the kept model is indexed again and opens in the panel.
+- If any rename fails (a file open in the slicer), the ones already done are undone and nothing changes. There
+  is no Undo afterwards.
 - **Toasts** show at most four at a time. Deleting a model shows one with Undo.
 - **Tags:** free-form, with autocomplete from tags already used.
 
@@ -328,7 +368,8 @@ You can pin any image or 3D file as the cover instead (the pin on a file row in 
 
 ### The 3D viewer
 
-- three.js with its STL, OBJ and 3MF loaders, and orbit controls (rotate, zoom, pan).
+- three.js with its STL, OBJ and 3MF loaders, and orbit controls (rotate, zoom, pan). The same viewer shows an
+  inbox item in the side panel (see "Inboxes"), read from the inbox or from inside its zip.
 - Shows every 3D part directly in the model folder, laid out side by side on a grid. Clicking a file in the file
   list highlights it in the accent colour; files in subfolders show when you click them. *(default)*
 - STL and 3MF are Z-up (the print bed) and are stood upright; OBJ is Y-up by convention.
@@ -515,7 +556,8 @@ logged and confirmed by a person, and the in-app drags also checked by script:
 - Filing: dropping on a library or a model, zip extraction, the name-clash prompt, copy → verify → remove
 - Dragging in from Explorer
 - The catalog, the hash index, watcher and rescan, re-matching after Explorer renames, the Orphaned list
-- Tags, notes, source URL and designer (typed by hand)
+- Tags, notes, source URL and designer (typed, or fetched from the source page and reviewed)
+- Merging models; looking at inbox items in the side panel; the resizable inbox tray
 - Thumbnails with the cover order and pinning; the 3D viewer with every part and its dimensions; G-code
   thumbnail and info; embedded thumbnails for `.f3d` and `.blend`
 - Search and filters

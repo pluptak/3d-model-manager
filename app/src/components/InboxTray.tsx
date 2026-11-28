@@ -1,7 +1,8 @@
 // The inbox tray, docked under the grid so items can be dropped on libraries in the sidebar, on the
 // open library's grid and on model tiles (docs/spec.md, "Inboxes" and "Filing"). An opened folder
 // item lists its parts, which are selected and dragged like items, so one download holding several
-// models can be filed as several models (inboxParts.ts).
+// models can be filed as several models (inboxParts.ts). Its top edge drags to resize it; the
+// height is remembered on this PC.
 
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "../store";
@@ -12,6 +13,83 @@ import { observeVisible, useThumb } from "../preview/thumbs";
 import { Icon } from "./Icon";
 
 const KIND_LABEL = { file: "File", folder: "Folder", zip: "Zip" } as const;
+
+const DEFAULT_HEIGHT = 290;
+const MIN_HEIGHT = 120;
+const HEIGHT_KEY = "inboxTrayHeight";
+
+function storedHeight(): number {
+  try {
+    const h = Number(localStorage.getItem(HEIGHT_KEY));
+    return h >= MIN_HEIGHT ? h : DEFAULT_HEIGHT;
+  } catch {
+    return DEFAULT_HEIGHT;
+  }
+}
+
+function storeHeight(h: number) {
+  try {
+    localStorage.setItem(HEIGHT_KEY, String(Math.round(h)));
+  } catch {
+    /* not remembered; the tray still works */
+  }
+}
+
+/** The tallest the tray may be: the grid keeps at least 160 px above it. */
+function maxHeight(tray: HTMLElement | null): number {
+  const main = tray?.parentElement;
+  return main ? Math.max(MIN_HEIGHT, main.clientHeight - 160) : 2000;
+}
+
+/** The tray's height, and the handlers for the resize handle on its top edge. */
+function useTrayHeight() {
+  const [height, setHeight] = useState(storedHeight);
+  const ref = useRef<HTMLElement>(null);
+  const clamp = (h: number) => Math.min(Math.max(h, MIN_HEIGHT), maxHeight(ref.current));
+  const set = (h: number) => {
+    const next = clamp(h);
+    setHeight(next);
+    storeHeight(next);
+  };
+
+  const handle = {
+    role: "separator",
+    "aria-orientation": "horizontal" as const,
+    "aria-label": "Resize the inbox",
+    "aria-valuenow": Math.round(height),
+    tabIndex: 0,
+    title: "Drag to resize. Double-click for the usual size.",
+    onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const el = e.currentTarget;
+      const startY = e.clientY;
+      const startH = ref.current?.getBoundingClientRect().height ?? height;
+      el.setPointerCapture(e.pointerId);
+      document.body.classList.add("resizing");
+      const move = (ev: PointerEvent) => setHeight(clamp(startH + startY - ev.clientY));
+      const up = (ev: PointerEvent) => {
+        el.removeEventListener("pointermove", move);
+        el.removeEventListener("pointerup", up);
+        el.removeEventListener("pointercancel", up);
+        document.body.classList.remove("resizing");
+        set(startH + startY - ev.clientY);
+      };
+      el.addEventListener("pointermove", move);
+      el.addEventListener("pointerup", up);
+      el.addEventListener("pointercancel", up);
+    },
+    onDoubleClick: () => set(DEFAULT_HEIGHT),
+    onKeyDown: (e: React.KeyboardEvent) => {
+      const step = e.shiftKey ? 80 : 20;
+      if (e.key === "ArrowUp") set(height + step);
+      else if (e.key === "ArrowDown") set(height - step);
+      else return;
+      e.preventDefault();
+    },
+  };
+  return { ref, height, handle };
+}
 
 export function InboxTray() {
   const groups = useApp((s) => s.inbox);
@@ -26,9 +104,11 @@ export function InboxTray() {
   // Only whole items can be ignored; parts can be filed and recycled.
   const items = new Set(groups.flatMap((g) => g.items.map((i) => i.path)));
   const partsSelected = selection.some((p) => !items.has(p));
+  const tray = useTrayHeight();
 
   return (
-    <section className="tray" aria-label="Inbox">
+    <section className="tray" aria-label="Inbox" ref={tray.ref} style={{ height: tray.height }}>
+      <div className="tray-resize" {...tray.handle} />
       <header className="tray-head">
         <h2>
           Inbox <span className="subtle">{count}</span>
@@ -101,7 +181,8 @@ export function InboxTray() {
 function Row({ item }: { item: InboxItem }) {
   const selection = useApp((s) => s.inboxSelection);
   const error = useApp((s) => s.itemErrors[item.path]);
-  const { selectInboxItem, recycle, ignore } = useApp.getState();
+  const previewed = useApp((s) => s.inboxPreview?.item === item.path && s.inboxPreview.rel === "");
+  const { selectInboxItem, previewInbox, recycle, ignore } = useApp.getState();
   const [open, setOpen] = useState(false);
   const selected = selection.includes(item.path);
   const counts = summarize(item.files);
@@ -113,7 +194,7 @@ function Row({ item }: { item: InboxItem }) {
   return (
     <li
       ref={ref}
-      className={`inbox-row ${selected ? "selected" : ""}`}
+      className={`inbox-row ${selected ? "selected" : ""} ${previewed ? "previewed" : ""}`}
       data-inbox-item={item.name}
       onPointerDown={(e) => {
         if ((e.target as HTMLElement).closest("button")) return;
@@ -122,7 +203,10 @@ function Row({ item }: { item: InboxItem }) {
       }}
       onClick={(e) => {
         if (consumeDragClick() || (e.target as HTMLElement).closest("button")) return;
-        selectInboxItem(item.path, e.shiftKey ? "range" : e.ctrlKey || e.metaKey ? "toggle" : "single");
+        const mode = e.shiftKey ? "range" : e.ctrlKey || e.metaKey ? "toggle" : "single";
+        selectInboxItem(item.path, mode);
+        // A plain click also shows it in the side panel, larger and in 3D.
+        if (mode === "single") previewInbox({ item: item.path, rel: "" });
       }}
     >
       <div className="inbox-line">
@@ -189,7 +273,8 @@ function Parts({ item, parts }: { item: InboxItem; parts: Part[] }) {
 function PartRow({ item, part, order }: { item: InboxItem; part: Part; order: string[] }) {
   const selection = useApp((s) => s.inboxSelection);
   const error = useApp((s) => s.itemErrors[partPath(item, part.rel)]);
-  const { selectInboxItem } = useApp.getState();
+  const previewed = useApp((s) => s.inboxPreview?.item === item.path && s.inboxPreview.rel === part.rel);
+  const { selectInboxItem, previewInbox } = useApp.getState();
   const [open, setOpen] = useState(false);
   const path = partPath(item, part.rel);
   const selected = selection.includes(path);
@@ -202,7 +287,7 @@ function PartRow({ item, part, order }: { item: InboxItem; part: Part; order: st
   const thumb = useThumb(fileable ? { kind: "inbox", path, key: `inbox|${path}|${size}|${item.modified}` } : null, visible);
 
   return (
-    <li className={`inbox-part ${selected ? "selected" : ""}`} data-inbox-part={part.rel}>
+    <li className={`inbox-part ${selected ? "selected" : ""} ${previewed ? "previewed" : ""}`} data-inbox-part={part.rel}>
       <div
         ref={ref}
         className={`part-line ${fileable ? "" : "static"}`}
@@ -211,8 +296,11 @@ function PartRow({ item, part, order }: { item: InboxItem; part: Part; order: st
           startItemDrag(e, selected ? selection : [path], part.name);
         }}
         onClick={(e) => {
-          if (!fileable || consumeDragClick() || (e.target as HTMLElement).closest("button")) return;
-          selectInboxItem(path, e.shiftKey ? "range" : e.ctrlKey || e.metaKey ? "toggle" : "single", order);
+          if (consumeDragClick() || (e.target as HTMLElement).closest("button")) return;
+          const mode = e.shiftKey ? "range" : e.ctrlKey || e.metaKey ? "toggle" : "single";
+          // A zip's parts can't be selected, but can be looked at.
+          if (fileable) selectInboxItem(path, mode, order);
+          if (mode === "single") previewInbox({ item: item.path, rel: part.rel });
         }}
       >
         {part.dir ? (

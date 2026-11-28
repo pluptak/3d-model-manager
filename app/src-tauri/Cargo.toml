@@ -1,6 +1,6 @@
 [package]
 name = "model-manager"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 
 [build-dependencies]
@@ -22,6 +22,8 @@ notify = "8"
 png = "0.17"
 qoi = "0.4"
 base64 = "0.22"
+ureq = { version = "3", features = ["json"] }
+regex = "1"
 
 [dev-dependencies]
 tempfile = "3"

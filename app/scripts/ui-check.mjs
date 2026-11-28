@@ -4,7 +4,8 @@
 // onto a tile), Ignore and Recycle, checked on disk. Then, in order: thumbnails, the viewer and
 // G-code (3); library and model operations, the trash and the slicer (4); the watcher, orphans,
 // backups and the unreachable store (5); the tidy-up (6); then splitting an inbox folder into
-// models and dropping on the open library. Explorer drops can't be scripted.
+// models and dropping on the open library; then merging models, the tray's height, inbox items in
+// the side panel, and reviewing details from a source page. Explorer drops can't be scripted.
 // Screenshots go to the folder given as the first argument (default app/dev-data/screens).
 //
 //   npm --prefix app run ui-check -- <screenshot-folder>
@@ -12,6 +13,7 @@
 // Expects a fresh dev store (npm --prefix app run dev-store -- --fresh) so counts are known.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { connect, sleep } from "./cdp.mjs";
@@ -282,6 +284,7 @@ const exists = (rel) => existsSync(join(store, ...rel.split("/")));
 await app.click('[aria-label="New library"]');
 await answer("Prints");
 await app.waitFor(`!!document.querySelector('[data-library="Prints"]')`);
+await app.waitFor(`document.querySelector('.toolbar h1')?.textContent === 'Prints'`, 5000).catch(() => {});
 check("new library: listed, folder created, opened", exists("Prints") && (await app.evaluate(`document.querySelector('.toolbar h1').textContent`)) === "Prints");
 await contextMenu('[data-library="Prints"]');
 await app.click('[data-menu="Rename…"]');
@@ -649,6 +652,92 @@ check("a loose part becomes its own model", files(S("Parts bin", "spacer")).join
 await waitInbox(`!n.includes('model-pack')`);
 check("filing the last part removes the emptied download folder", !existsSync(pack));
 await app.screenshot(join(shots, "21-library-drop.png"));
+
+// ---------------------------------------------------------------- merging, the tray, a closer look, source details
+// A model tile dropped on another merges it in: the one dropped on keeps its name.
+const hookId = await idOf("Hook");
+const spacerId = await idOf("spacer");
+await invoke("set_model_tags", { id: spacerId, tags: ["round"] });
+await invoke("update_model_meta", { id: spacerId, patch: { designer: "Ann" } });
+hover = await app.drag('.tile[data-model="spacer"]', '.tile[data-model="Hook"]');
+check("a model tile drags onto another", hover === `model:${hookId}`, hover);
+await app.waitFor(`!!document.querySelector('.dialog [data-dialog="confirm"]')`);
+const mergeTitle = (await text(".dialog h2")).join();
+check("merging asks first", mergeTitle.includes("Merge “spacer” into “Hook”"), mergeTitle);
+await app.click('.dialog [data-dialog="confirm"]');
+await app.waitFor(`!document.querySelector('.tile[data-model="spacer"]')`, 15000);
+check("the files move in, with their folders", files(S("Parts bin", "Hook")).join() === "files,files/hook.stl,spacer.stl", files(S("Parts bin", "Hook")).join());
+check("the merged model's folder is gone", !existsSync(S("Parts bin", "spacer")));
+const merged = await invoke("get_model", { id: hookId, includeHidden: true });
+check("tags and designer come along", merged.tags.includes("round") && merged.designer === "Ann", `${merged.tags} / ${merged.designer}`);
+await app.waitFor(`document.querySelector('.panel h2')?.textContent === 'Hook'`);
+check("the kept model opens in the panel", true);
+await app.screenshot(join(shots, "22-merged.png"));
+
+// The tray's height: drag its top edge, kept within bounds, double-click for the usual size.
+const trayHeight = () => app.evaluate(`document.querySelector('.tray').getBoundingClientRect().height`);
+const edge = await app.evaluate(`(() => { const r = document.querySelector('.tray').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top }; })()`);
+const trayBefore = await trayHeight();
+await app.drag(".tray-resize", { x: edge.x, y: edge.y - 150 }, "null");
+const taller = await trayHeight();
+check("dragging the tray's top edge resizes it", Math.abs(taller - trayBefore - 150) < 4, `${trayBefore} → ${taller}`);
+check("the height is remembered", Number(await app.evaluate(`localStorage.getItem('inboxTrayHeight')`)) === Math.round(taller));
+await app.drag(".tray-resize", { x: edge.x, y: 5 }, "null");
+const gridLeft = await app.evaluate(`document.querySelector('.main').clientHeight - document.querySelector('.tray').getBoundingClientRect().height`);
+check("the grid keeps room above a tall tray", gridLeft >= 159, `${gridLeft}px left`);
+await app.evaluate(`document.querySelector('.tray-resize').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+await sleep(200);
+check("double-click gives the usual height back", Math.round(await trayHeight()) === 290, `${await trayHeight()}`);
+
+// A closer look at an inbox item: a plain click shows it in the side panel, in 3D.
+const kit = join(inboxDir, "lamp-kit");
+mkdirSync(join(kit, "parts"), { recursive: true });
+writeFileSync(join(kit, "parts", "knight.stl"), readFileSync(S("Miniatures", "Knight", "knight.stl")));
+writeFileSync(join(kit, "parts", "stand.stl"), readFileSync(S("Miniatures", "Knight", "phone_stand.stl")));
+for (const rel of ["parts/knight.stl", "parts/stand.stl", "parts", "."]) utimesSync(join(kit, rel), settledAt, settledAt);
+await waitInbox(`n.includes('lamp-kit')`);
+await app.click('[data-inbox-item="lamp-kit"] .inbox-name');
+await app.waitFor(`document.querySelector('.panel')?.getAttribute('aria-label') === 'Inbox item'`);
+await app.waitFor(`document.querySelectorAll('.panel .dims li').length === 2`, 20000);
+check("an inbox item opens in the side panel with its meshes in 3D", (await text(".panel h2")).join() === "lamp-kit");
+check("the previewed row is marked", (await count('[data-inbox-item="lamp-kit"].previewed')) === 1);
+await app.screenshot(join(shots, "23-inbox-preview.png"));
+await app.click('[data-inbox-item="lamp-kit"] .icon-only[aria-expanded]');
+await app.click('[data-inbox-part="parts"] .part-name');
+await app.waitFor(`document.querySelector('.panel h2')?.textContent === 'parts'`);
+check("a part opens on its own", (await text(".panel .panel-kicker")).join().includes("in lamp-kit"));
+await app.click('.tile[data-model="Hook"]');
+await app.waitFor(`document.querySelector('.panel')?.getAttribute('aria-label') === 'Model details'`);
+check("selecting a model replaces the inbox item in the panel", true);
+
+// Details from the source page, reviewed before saving. The page is served from here, so the real
+// fetch and parsing run without the internet (source.rs's live test covers the real sites).
+const page = `<html><head><title>Wall hook XL | Example</title>
+<script type="application/ld+json">${JSON.stringify({
+  "@type": "Product",
+  name: "Wall hook XL",
+  description: "<p>Strong hook.</p><p>Print at 0.2&nbsp;mm.</p>",
+  author: { name: "Bob" },
+  keywords: "hook, wall, round",
+})}</script></head><body></body></html>`;
+const server = createServer((req, res) => res.writeHead(200, { "content-type": "text/html" }).end(page));
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const pageUrl = `http://127.0.0.1:${server.address().port}/model/123-wall-hook`;
+await app.type("#source-url", pageUrl);
+check("Fetch details needs a web address", !(await app.evaluate(`document.querySelector('[data-action="fetch-source"]').disabled`)));
+await app.click('[data-action="fetch-source"]');
+await app.waitFor(`!!document.querySelector('.source-review')`);
+check("the review shows what the page says", (await text(".source-review h2")).join() === "Details from 127.0.0.1");
+check("a designer already typed isn't replaced unless ticked", !(await app.evaluate(`document.querySelector('[data-source="designer"]').checked`)));
+check("tags already there are shown as such", (await count('.source-tags button[data-tag]')) === 2);
+await app.click('.source-tags [data-tag="wall"]');
+await app.screenshot(join(shots, "24-source-review.png"));
+await app.click('[data-source="save"]');
+await app.waitFor(`document.querySelector('.panel h2')?.textContent === 'Wall hook XL'`, 15000);
+const fetched = await invoke("get_model", { id: hookId, includeHidden: true });
+check("the picked details are saved", fetched.folder === "Wall hook XL" && fetched.designer === "Ann" && fetched.tags.join() === "hook,round" && fetched.notes.includes("Print at 0.2 mm."), JSON.stringify({ f: fetched.folder, d: fetched.designer, t: fetched.tags }));
+check("the model folder is renamed on disk", existsSync(S("Parts bin", "Wall hook XL", "spacer.stl")));
+server.close();
 
 app.close();
 console.log(failures.length ? `\n${failures.length} FAILED` : "\nALL PASSED");

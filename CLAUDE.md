@@ -93,6 +93,12 @@ user concrete steps.
 - **Store operations are single folder renames** (`ops.rs`): rename on disk, then update the catalog, and undo
   the rename if the update fails. A trashed model keeps its row (`present = 0`, `trash_path` set); nothing
   may revive or orphan it. Operations add their model to `filed_during_scan` so a concurrent scan keeps it.
+- **A merge (`merge.rs`) is the one store operation that moves files, not a folder**: per-file renames with a
+  journal, undone in reverse on any failure, including a failed catalog transaction. Duplicates are deleted
+  and the emptied folder removed only after the catalog commit.
+- **Fetching from a source page (`source.rs`) sends only the URL**, names the app in the user agent, and
+  never works around a site that refuses it (no browser imitation, no TLS tricks). It saves nothing: the
+  review dialog does, through the usual commands.
 - **Scans go through `request_scan`** (`commands.rs`): a request while one runs sets `scan_again` and the
   running loop goes round once more. Never start a second scan thread. The store watcher is armed only after
   a successful scan, and ignores `_Backup`, `_Trash` and `.tmp` so the app's own writes don't trigger scans.

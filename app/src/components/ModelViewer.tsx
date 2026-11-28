@@ -1,20 +1,35 @@
-// The 3D viewer in the model panel (docs/spec.md, "The 3D viewer"): every mesh directly in the model
-// folder side by side on a grid, plus a file from a subfolder when it's selected; orbit to rotate,
-// scroll to zoom, right-drag to pan. The selected file is highlighted. Below it, each part's size in
-// mm, and a unit choice for OBJ files (they carry no unit).
+// The 3D viewer in the side panel (docs/spec.md, "The 3D viewer"), for a model or an inbox item: the
+// files the caller picks, side by side on a grid; orbit to rotate, scroll to zoom, right-drag to pan.
+// The selected file is highlighted. Below it, each part's size in mm, and, where the caller can save
+// it, a unit choice for OBJ files (they carry no unit).
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { api, type ModelDetail } from "../api";
-import { accentMaterial, addLights, clayMaterial, dimensions, dispose, frame, layOut, MESH_EXTS, parseMesh } from "../preview/mesh";
-import { useApp } from "../store";
+import { accentMaterial, addLights, clayMaterial, dimensions, dispose, frame, layOut, parseMesh } from "../preview/mesh";
 
 type Part = { rel: string; ext: string; dims: [number, number, number]; object: THREE.Group };
 
 const ext = (rel: string) => rel.split(".").pop()?.toLowerCase() ?? "";
 
-export function ModelViewer({ detail, selected }: { detail: ModelDetail; selected: string | null }) {
+/** A file to show, and its unit when it isn't mm. */
+export type ViewerFile = { rel: string; unit: string | null };
+
+export function ModelViewer({
+  viewId,
+  shown: wanted,
+  load,
+  selected,
+  onUnit,
+}: {
+  /** The renderer lives as long as this stays the same (one model or inbox item). */
+  viewId: string;
+  shown: ViewerFile[];
+  load: (rel: string) => Promise<ArrayBuffer>;
+  selected: string | null;
+  /** Saves an OBJ file's unit; without it, no unit choice is offered. */
+  onUnit?: (rel: string, unit: string | null) => void;
+}) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stage = useRef<{
     renderer: THREE.WebGLRenderer;
@@ -25,16 +40,8 @@ export function ModelViewer({ detail, selected }: { detail: ModelDetail; selecte
   } | null>(null);
   const [parts, setParts] = useState<Part[]>([]);
   const [state, setState] = useState<"loading" | "ready" | "empty" | "error">("loading");
-  const { setFileUnit } = useApp.getState();
 
-  // Which files to show, and their units: reload when either changes.
-  const wanted = useMemo(
-    () =>
-      detail.files
-        .filter((f) => f.kind === "mesh" && MESH_EXTS.includes(ext(f.relPath)) && (!f.relPath.includes("/") || f.relPath === selected))
-        .map((f) => ({ rel: f.relPath, unit: f.unit })),
-    [detail.files, selected],
-  );
+  // Reload when the files or their units change.
   const wantedKey = wanted.map((w) => `${w.rel}:${w.unit ?? "mm"}`).join("|");
 
   // The renderer lives as long as the panel shows this model.
@@ -71,7 +78,7 @@ export function ModelViewer({ detail, selected }: { detail: ModelDetail; selecte
       renderer.forceContextLoss();
       stage.current = null;
     };
-  }, [detail.id]);
+  }, [viewId]);
 
   // Load the parts.
   useEffect(() => {
@@ -87,7 +94,7 @@ export function ModelViewer({ detail, selected }: { detail: ModelDetail; selecte
     (async () => {
       const loaded: Part[] = [];
       for (const w of wanted) {
-        const data = await api.readSource({ type: "store", modelId: detail.id, rel: w.rel });
+        const data = await load(w.rel);
         if (cancelled) return;
         const object = parseMesh(ext(w.rel), data, w.unit);
         loaded.push({ rel: w.rel, ext: ext(w.rel), dims: dimensions(object), object });
@@ -129,7 +136,7 @@ export function ModelViewer({ detail, selected }: { detail: ModelDetail; selecte
       cancelled = true;
     };
     // wantedKey captures the files and units.
-  }, [detail.id, wantedKey]);
+  }, [viewId, wantedKey]);
 
   // Highlight the selected part.
   useEffect(() => {
@@ -156,18 +163,18 @@ export function ModelViewer({ detail, selected }: { detail: ModelDetail; selecte
       {parts.length > 0 && (
         <ul className="dims" aria-label="Part sizes">
           {parts.map((p) => {
-            const file = detail.files.find((f) => f.relPath === p.rel);
+            const unit = wanted.find((w) => w.rel === p.rel)?.unit ?? "mm";
             return (
               <li key={p.rel} className={p.rel === selected ? "selected" : ""} data-part={p.rel}>
                 <span className="dims-name" title={p.rel}>
                   {p.rel}
                 </span>
                 <span className="dims-value">{p.dims.map(fmt).join(" × ")} mm</span>
-                {p.ext === "obj" && (
+                {p.ext === "obj" && onUnit && (
                   <select
-                    value={file?.unit ?? "mm"}
+                    value={unit}
                     aria-label={`Unit of ${p.rel}`}
-                    onChange={(e) => void setFileUnit(p.rel, e.target.value === "mm" ? null : e.target.value)}
+                    onChange={(e) => onUnit(p.rel, e.target.value === "mm" ? null : e.target.value)}
                   >
                     <option value="mm">mm</option>
                     <option value="cm">cm</option>

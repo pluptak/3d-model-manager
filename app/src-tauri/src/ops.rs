@@ -39,7 +39,7 @@ pub struct TrashItem {
     pub trashed_at: i64,
 }
 
-fn check_root(root: &Path) -> AppResult<()> {
+pub(crate) fn check_root(root: &Path) -> AppResult<()> {
     if root.is_dir() {
         Ok(())
     } else {
@@ -75,13 +75,13 @@ fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
-struct ModelRow {
-    library_id: i64,
-    library: String,
-    folder: String,
+pub(crate) struct ModelRow {
+    pub library_id: i64,
+    pub library: String,
+    pub folder: String,
 }
 
-fn present_model(conn: &Connection, id: i64) -> AppResult<ModelRow> {
+pub(crate) fn present_model(conn: &Connection, id: i64) -> AppResult<ModelRow> {
     conn.query_row(
         "SELECT m.library_id, l.name, m.folder FROM models m JOIN libraries l ON l.id = m.library_id
          WHERE m.id = ?1 AND m.present = 1",
