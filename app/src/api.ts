@@ -135,6 +135,9 @@ export type FileOutcome = {
 };
 export type FilingProgress = { done: number; total: number; current: string };
 export type MoveOutcome = { clash: boolean; libraryName: string; folder: string };
+/** What a model's source page says about it (source.rs). */
+export type SourceDetails = { site: string; title: string | null; designer: string | null; tags: string[]; description: string | null };
+export type MergeOutcome = { libraryName: string; folder: string; moved: number; duplicates: number; renamed: string[]; warning: string | null };
 export type TrashItem = { modelId: number; folder: string; libraryName: string; hidden: boolean; trashedAt: number };
 export type Orphan = {
   modelId: number;
@@ -183,6 +186,8 @@ export const api = {
   listTags: (includeHidden: boolean) => invoke<TagCount[]>("list_tags", { includeHidden }),
   listMisfits: (includeHidden: boolean) => invoke<Misfit[]>("list_misfits", { includeHidden }),
   openInExplorer: (path: string) => invoke<void>("open_in_explorer", { path }),
+  /** Opens Explorer on the inbox folder with this item or part selected. */
+  showInExplorer: (path: string) => invoke<void>("show_in_explorer", { path }),
   listInbox: () => invoke<InboxListing>("list_inbox"),
   planFiling: (paths: string[], target: Target) => invoke<PlanItem[]>("plan_filing", { paths, target }),
   fileItems: (requests: FileRequest[]) => invoke<FileOutcome[]>("file_items", { requests }),
@@ -206,6 +211,8 @@ export const api = {
   deleteLibrary: (id: number) => invoke<void>("delete_library", { id }),
   renameModel: (id: number, name: string) => invoke<string>("rename_model", { id, name }),
   moveModel: (id: number, libraryId: number, suffix: boolean) => invoke<MoveOutcome>("move_model", { id, libraryId, suffix }),
+  fetchSource: (url: string) => invoke<SourceDetails>("fetch_source", { url }),
+  mergeModels: (from: number, into: number) => invoke<MergeOutcome>("merge_models", { from, into }),
   hideModel: (id: number) => invoke<MoveOutcome>("hide_model", { id }),
   trashModel: (id: number) => invoke<void>("trash_model", { id }),
   listTrash: (includeHidden: boolean) => invoke<TrashItem[]>("list_trash", { includeHidden }),

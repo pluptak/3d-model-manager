@@ -11,6 +11,7 @@ import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import {
   api,
+  type SourceDetails,
   type ClashChoice,
   type FileRequest,
   type FilingProgress,
@@ -65,6 +66,11 @@ export type MenuItem = {
 };
 type MenuState = { x: number; y: number; items: MenuItem[] };
 
+/** Details read from a model's source page, waiting for the person to pick what to keep. */
+export type SourceReview = { modelId: number; folder: string; designer: string; notes: string; tags: string[]; found: SourceDetails };
+/** What was picked; a field left out is left alone. */
+export type SourcePick = { name?: string; designer?: string; tags?: string[]; description?: string };
+
 /** One name clash waiting for an answer; the dialog resolves it. */
 export type ClashPrompt = {
   item: PlanItem;
@@ -95,11 +101,14 @@ type AppState = {
   inboxPending: number;
   inboxOpen: boolean;
   inboxSelection: string[];
+  /** The inbox item, or a part of it (rel, "/"-separated; "" for the whole item), shown in the side panel. */
+  inboxPreview: { item: string; rel: string } | null;
   itemErrors: Record<string, string>;
   filing: FilingProgress | null;
   /** The data-drop key under the pointer during any drag (in-app or from Explorer). */
   dropHover: string | null;
   clash: ClashPrompt | null;
+  sourceReview: SourceReview | null;
   trash: TrashItem[];
   orphans: Orphan[];
   dialog: DialogState | null;
@@ -133,6 +142,10 @@ type AppState = {
   deleteLibrary: (id: number, name: string) => Promise<void>;
   renameModel: (id: number, current: string) => Promise<void>;
   moveModel: (id: number, libraryId: number) => Promise<void>;
+  mergeModels: (from: { id: number; folder: string }, intoId: number) => Promise<void>;
+  /** Reads the source page and opens the review; false when nothing came of it. */
+  fetchSource: (modelId: number, url: string) => Promise<boolean>;
+  applySource: (pick: SourcePick | null) => Promise<void>;
   hideModel: (id: number) => Promise<void>;
   trashModel: (id: number, folder: string) => Promise<void>;
   restoreModel: (id: number) => Promise<void>;
@@ -150,6 +163,7 @@ type AppState = {
   toggleInbox: () => void;
   /** Selects an item, or a part of a folder item. `order` is the row's siblings, for Shift+click. */
   selectInboxItem: (path: string, mode: "single" | "toggle" | "range", order?: string[]) => void;
+  previewInbox: (preview: { item: string; rel: string } | null) => void;
   fileTo: (paths: string[], target: Target) => Promise<void>;
   recycle: (paths: string[]) => Promise<void>;
   ignore: (paths: string[]) => Promise<void>;
@@ -259,6 +273,8 @@ export const useApp = create<AppState>((set, get) => ({
   inboxPending: 0,
   inboxOpen: true,
   inboxSelection: [],
+  inboxPreview: null,
+  sourceReview: null,
   itemErrors: {},
   filing: null,
   dropHover: null,
@@ -361,7 +377,7 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   select: async (id) => {
-    set({ selectedId: id, detail: null });
+    set(id === null ? { selectedId: null, detail: null } : { selectedId: id, detail: null, inboxPreview: null });
     if (id === null) return;
     try {
       const detail = await api.getModel(id, get().showHidden);
@@ -531,6 +547,70 @@ export const useApp = create<AppState>((set, get) => ({
     } catch (err) {
       get().toast(errorText(err), "error");
     }
+  },
+
+  mergeModels: async (from, intoId) => {
+    const into = get().models.find((m) => m.id === intoId);
+    if (!into) return;
+    const ok = await get().ask({
+      title: `Merge “${from.folder}” into “${into.folder}”?`,
+      body:
+        `Its files move into “${into.folder}”, keeping their folders, and “${from.folder}” is gone afterwards. ` +
+        "Identical files are kept once; a different file with the same name is saved as “name (2)”. " +
+        "Tags are combined, and notes, source and designer are kept.",
+      confirmLabel: "Merge",
+    });
+    if (!ok) return;
+    try {
+      const out = await api.mergeModels(from.id, intoId);
+      const extra = [
+        out.duplicates ? `${out.duplicates} identical ${out.duplicates === 1 ? "file was" : "files were"} already there` : "",
+        out.renamed.length ? `${out.renamed.length} saved under a new name` : "",
+      ].filter(Boolean);
+      get().toast(`Merged “${from.folder}” into “${out.folder}”${extra.length ? ` (${extra.join(", ")})` : ""}`);
+      if (out.warning) get().toast(out.warning, "error");
+      await get().refresh();
+      await get().select(intoId);
+    } catch (err) {
+      get().toast(errorText(err), "error");
+    }
+  },
+
+  fetchSource: async (modelId, url) => {
+    try {
+      const found = await api.fetchSource(url);
+      const d = await api.getModel(modelId, get().showHidden);
+      if (!d) return false;
+      set({ sourceReview: { modelId, folder: d.folder, designer: d.designer, notes: d.notes, tags: d.tags, found } });
+      return true;
+    } catch (err) {
+      get().toast(errorText(err), "error");
+      return false;
+    }
+  },
+
+  applySource: async (pick) => {
+    const review = get().sourceReview;
+    set({ sourceReview: null });
+    if (!review || !pick) return;
+    const id = review.modelId;
+    try {
+      // Read what's saved now: the panel saved any edit when the button took the focus.
+      const d = await api.getModel(id, get().showHidden);
+      if (!d) return;
+      const patch: { designer?: string; notes?: string } = {};
+      if (pick.designer !== undefined) patch.designer = pick.designer;
+      if (pick.description) patch.notes = d.notes.trim() ? `${d.notes.trimEnd()}\n\n${pick.description}` : pick.description;
+      if (Object.keys(patch).length) await api.updateModelMeta(id, patch);
+      if (pick.tags?.length) await api.setModelTags(id, [...new Set([...d.tags, ...pick.tags])]);
+      if (pick.name?.trim() && pick.name.trim() !== d.folder) await api.renameModel(id, pick.name.trim());
+      get().toast(`Saved the details from ${review.found.site}`);
+    } catch (err) {
+      get().toast(errorText(err), "error");
+    }
+    await get().refresh();
+    // Open it afresh, so the panel's fields show what was saved.
+    if (get().selectedId === id) await get().select(id);
   },
 
   hideModel: async (id) => {
@@ -704,6 +784,12 @@ export const useApp = create<AppState>((set, get) => ({
         inboxPending: listing.pending,
         inboxSelection: get().inboxSelection.filter((p) => present.has(p)),
       });
+      // The previewed item or part went (filed, recycled, moved away): close its panel.
+      const preview = get().inboxPreview;
+      const item = preview && listing.groups.flatMap((g) => g.items).find((i) => i.path === preview.item);
+      if (preview && (!item || (preview.rel && !item.files.some((f) => f.relPath === preview.rel || f.relPath.startsWith(`${preview.rel}/`))))) {
+        set({ inboxPreview: null });
+      }
       // Something is still downloading: look again once it has had time to settle.
       clearTimeout(pendingTimer);
       if (listing.pending > 0) pendingTimer = setTimeout(() => void get().loadInbox(), 2500);
@@ -730,6 +816,8 @@ export const useApp = create<AppState>((set, get) => ({
       set({ inboxSelection: [path] });
     }
   },
+
+  previewInbox: (preview) => set(preview ? { inboxPreview: preview, selectedId: null, detail: null } : { inboxPreview: null }),
 
   fileTo: async (paths, target) => {
     const { status, toast } = get();

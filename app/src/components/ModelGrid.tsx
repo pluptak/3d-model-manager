@@ -87,14 +87,17 @@ function Tile({
       role="listitem"
       className={`tile ${selected ? "selected" : ""} ${dropHover ? "drop-hover" : ""}`}
       onClick={() => !consumeDragClick() && onSelect()}
-      // Drag onto a library to move the model there; out of the window to drag its files out.
+      // Drag onto a library to move the model there, onto another model to merge it into that one,
+      // or out of the window to drag its files out.
       onPointerDown={(e) =>
         startPointerDrag(e, {
           label: model.folder,
-          accepts: (key) => key.startsWith("library:") && key !== `library:${model.libraryId}`,
+          accepts: (key) =>
+            (key.startsWith("library:") && key !== `library:${model.libraryId}`) || (key.startsWith("model:") && key !== `model:${model.id}`),
           onDrop: (key) => {
             const target = parseDropTarget(key);
             if (target?.type === "library") void useApp.getState().moveModel(model.id, target.id);
+            if (target?.type === "model") void useApp.getState().mergeModels({ id: model.id, folder: model.folder }, target.id);
           },
           dragOut: () => api.modelFilePaths(model.id, []),
         })

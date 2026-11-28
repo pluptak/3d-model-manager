@@ -16,10 +16,11 @@ on one PC, and runs on Windows only. See [Installing](#installing).
 
 - **Inbox.** Watches folders such as Downloads and lists new 3D files, folders and zips (read from inside
   the zip, never extracted just to list them). Partial downloads wait until they're done. A download that
-  holds several models opens into its folders and files, and each can be filed on its own. Ignore or
-  Recycle what you don't want.
+  holds several models opens into its folders and files, and each can be filed on its own. Click an item to
+  see it larger, in 3D, in the side panel. Ignore or Recycle what you don't want. The tray's top edge drags
+  to resize it.
 - **Filing in one drag.** Drop an inbox item, or files from Explorer, on a library (in the sidebar, or the
-  open library's grid) to make a new model, or on a model to add to it. Zips are extracted, a name clash asks what to do, and every copy is checked by hash
+  open library's grid) to make a new model, or on a model to add to it. Drop a model on another to merge them. Zips are extracted, a name clash asks what to do, and every copy is checked by hash
   before the original is removed.
 - **Libraries and a hidden library.** Libraries are the top-level folders. The hidden library (`_Hidden`)
   stays out of sight until "Show hidden" is on. It keeps models out of the way; it doesn't protect them.
@@ -27,7 +28,8 @@ on one PC, and runs on Windows only. See [Installing](#installing).
   the mesh. The 3D viewer handles STL, OBJ and 3MF, and shows every part with its size in mm. For G-code you
   get the slicer's thumbnail, print time, filament, layer height, printer and material.
 - **Search and tags.** Search names, files, tags and notes, and filter by file type or tag. Each model can
-  also have a source URL, a designer and notes.
+  also have a source URL, a designer and notes. "Fetch details" reads the title, designer, tags and
+  description from the source page (Printables, MakerWorld and most others) for you to review.
 - **Store operations.** Rename, move, hide and delete models, and create, rename and delete libraries.
   Deleted models go to `_Trash`, with Undo, and come back with their tags. Open a model in your slicer, or
   drag its files out to Explorer or the slicer.

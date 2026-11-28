@@ -9,6 +9,7 @@ import { Icon } from "./Icon";
 import { TagEditor } from "./TagEditor";
 import { ModelViewer } from "./ModelViewer";
 import { GcodeCard } from "./GcodeCard";
+import { MESH_EXTS } from "../preview/mesh";
 import { consumeDragClick, startPointerDrag } from "../drag";
 import { modelMenu } from "../modelMenu";
 
@@ -27,6 +28,8 @@ export function ModelPanel() {
 }
 
 const COVERABLE = ["image", "mesh", "gcode", "cad", "source"];
+
+const extOf = (rel: string) => rel.split(".").pop()?.toLowerCase() ?? "";
 
 type MetaField = "notes" | "sourceUrl" | "designer";
 
@@ -66,7 +69,8 @@ function useAutosave(modelId: number, field: MetaField, initial: string) {
 
 function PanelBody({ detail }: { detail: ModelDetail }) {
   const allTags = useApp((s) => s.tags);
-  const { saveTags, setCover, toast, openInSlicer, openMenu } = useApp.getState();
+  const { saveTags, setCover, setFileUnit, toast, openInSlicer, openMenu, fetchSource } = useApp.getState();
+  const [fetching, setFetching] = useState(false);
   const sourceUrl = useAutosave(detail.id, "sourceUrl", detail.sourceUrl);
   const designer = useAutosave(detail.id, "designer", detail.designer);
   const notes = useAutosave(detail.id, "notes", detail.notes);
@@ -114,7 +118,16 @@ function PanelBody({ detail }: { detail: ModelDetail }) {
         </div>
       </div>
 
-      <ModelViewer detail={detail} selected={selected} />
+      <ModelViewer
+        viewId={`model:${detail.id}`}
+        // Every mesh directly in the folder, plus a file from a subfolder while it's selected.
+        shown={detail.files
+          .filter((f) => f.kind === "mesh" && MESH_EXTS.includes(extOf(f.relPath)) && (!f.relPath.includes("/") || f.relPath === selected))
+          .map((f) => ({ rel: f.relPath, unit: f.unit }))}
+        load={(rel) => api.readSource({ type: "store", modelId: detail.id, rel })}
+        selected={selected}
+        onUnit={(rel, unit) => void setFileUnit(rel, unit)}
+      />
 
       {detail.issue && (
         <div className="banner warn">
@@ -130,7 +143,22 @@ function PanelBody({ detail }: { detail: ModelDetail }) {
 
       <section className="field">
         <label htmlFor="source-url">Source URL</label>
-        <input id="source-url" type="url" placeholder="https://www.printables.com/model/…" {...sourceUrl} />
+        <div className="input-with-button">
+          <input id="source-url" type="url" placeholder="https://www.printables.com/model/…" {...sourceUrl} />
+          <button
+            className="ghost-button"
+            disabled={fetching || !/^https?:\/\/\S+\.\S+/i.test(sourceUrl.value.trim())}
+            title="Read the title, designer, tags and description from this page, to review before saving"
+            onClick={() => {
+              setFetching(true);
+              void fetchSource(detail.id, sourceUrl.value.trim()).finally(() => setFetching(false));
+            }}
+            data-action="fetch-source"
+          >
+            <Icon name={fetching ? "refresh" : "download"} />
+            {fetching ? "Fetching…" : "Fetch details"}
+          </button>
+        </div>
       </section>
 
       <section className="field">

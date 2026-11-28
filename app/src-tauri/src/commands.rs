@@ -8,6 +8,7 @@ use crate::filing::{self, FileOutcome, FileRequest, PlanItem, Target};
 use crate::gcode::{self, GcodeInfo};
 use crate::inbox::{self, InboxItem};
 use crate::layout;
+use crate::merge::{self, MergeOutcome};
 use crate::backup::{self, BackupInfo};
 use crate::ops::{self, MoveOutcome, TrashItem};
 use crate::orphans::{self, Orphan};
@@ -16,6 +17,7 @@ use tauri::ipc::Response;
 use crate::recycle::recycle;
 use crate::scan::{self, ScanReport};
 use crate::settings::{self, Settings};
+use crate::source::{self, SourceDetails};
 use crate::tidy::{self, TidyMove, TidyPlan, TidyResult};
 use crate::watch::{InboxWatcher, StoreWatcher};
 use crate::{paths, AppState};
@@ -533,6 +535,15 @@ pub async fn move_model(state: State<'_, AppState>, id: i64, library_id: i64, su
     ops::move_model(&state.db.lock().unwrap(), Path::new(&root), id, library_id, suffix)
 }
 
+/// Merges one model into another (docs/spec.md, "Merging models").
+#[tauri::command]
+pub async fn merge_models(state: State<'_, AppState>, from: i64, into: i64) -> AppResult<MergeOutcome> {
+    let root = store_root(&state)?;
+    touch(&state, from);
+    touch(&state, into);
+    merge::merge_models(&mut state.db.lock().unwrap(), Path::new(&root), from, into)
+}
+
 #[tauri::command]
 pub async fn hide_model(state: State<'_, AppState>, id: i64) -> AppResult<MoveOutcome> {
     let root = store_root(&state)?;
@@ -723,4 +734,28 @@ pub async fn open_in_explorer(state: State<'_, AppState>, path: String) -> AppRe
     }
     std::process::Command::new("explorer").arg(&target).spawn()?;
     Ok(())
+}
+
+/// Opens Explorer on an inbox item or a part of one, selected in its folder.
+#[tauri::command]
+pub async fn show_in_explorer(state: State<'_, AppState>, path: String) -> AppResult<()> {
+    let target = inside_inbox(&state, &path)?;
+    let mut cmd = std::process::Command::new("explorer");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Explorer wants `/select,"path"` as written; Rust's own quoting would put the comma inside.
+        cmd.raw_arg(format!("/select,\"{}\"", target.display()));
+    }
+    #[cfg(not(windows))]
+    cmd.arg(&target);
+    cmd.spawn()?;
+    Ok(())
+}
+
+/// Reads the title, designer, tags and description from a model's source page, for review
+/// (docs/spec.md, "Details from the source URL"). Saves nothing.
+#[tauri::command]
+pub async fn fetch_source(url: String) -> AppResult<SourceDetails> {
+    tauri::async_runtime::spawn_blocking(move || source::fetch(&url)).await.map_err(|e| msg(e.to_string()))?
 }
