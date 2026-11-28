@@ -365,14 +365,26 @@ code {
 
 /* ---------- toolbar ---------- */
 
+/* The toolbar is a size container, so its row can drop button labels when the model panel makes it
+   narrow. (Not .main: a container there would also contain the tidy-up's full-window overlay.) */
 .toolbar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+  container-type: inline-size;
   padding: 12px 20px;
   border-bottom: 1px solid var(--line);
   background: var(--bg);
+}
+
+.toolbar-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   flex-wrap: wrap;
+}
+
+@container (max-width: 900px) {
+  .toolbar .icon-button span {
+    display: none;
+  }
 }
 
 .toolbar-title {
@@ -399,8 +411,10 @@ code {
   align-items: center;
   gap: 7px;
   padding: 0 10px;
-  width: 320px;
-  max-width: 100%;
+  /* A small base size decides what fits on the line; then it grows into the spare room. */
+  flex: 3 1 160px;
+  min-width: 140px;
+  max-width: 320px;
   border: 1px solid var(--line-strong);
   border-radius: 6px;
   background: var(--surface);

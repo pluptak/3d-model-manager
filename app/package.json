@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit",
     "tauri": "tauri",
     "dev-store": "node scripts/make-dev-store.mjs",
+    "demo-store": "node scripts/make-demo-store.mjs",
     "app": "node scripts/dev.mjs",
     "ui-check": "node scripts/ui-check.mjs"
   },

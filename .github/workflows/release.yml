@@ -1,0 +1,57 @@
+# A tag v<version> (matching "version" in app/src-tauri/tauri.conf.json) builds the Windows installer
+# and attaches it to a draft GitHub release. Check the draft, then publish it.
+#
+#   git tag v0.1.0
+#   git push origin v0.1.0
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The tag matches the app version
+        shell: bash
+        run: |
+          version=$(node -p "require('./app/src-tauri/tauri.conf.json').version")
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "The tag $GITHUB_REF_NAME doesn't match version $version in tauri.conf.json"
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+
+      - name: Install
+        run: npm ci
+        working-directory: app
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: app
+          tagName: ${{ github.ref_name }}
+          releaseName: 3D Model Manager ${{ github.ref_name }}
+          releaseDraft: true
+          releaseBody: |
+            Download the `x64-setup.exe` below and run it. It installs for your user only, with no admin rights needed, and adds a Start menu entry and an uninstaller.
+
+            Windows may say it protected your PC, because the installer isn't code-signed. Choose **More info**, then **Run anyway**.
