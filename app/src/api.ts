@@ -136,6 +136,17 @@ export type FileOutcome = {
 export type FilingProgress = { done: number; total: number; current: string };
 export type MoveOutcome = { clash: boolean; libraryName: string; folder: string };
 export type TrashItem = { modelId: number; folder: string; libraryName: string; hidden: boolean; trashedAt: number };
+export type Orphan = {
+  modelId: number;
+  libraryName: string;
+  folder: string;
+  missingSince: number | null;
+  threeDCount: number;
+  tags: string[];
+  hasNotes: boolean;
+  suggestion: { modelId: number; libraryName: string; folder: string; matched: number } | null;
+};
+export type BackupInfo = { name: string; size: number; modified: number };
 export type IgnoredItem = { path: string; ignoredAt: number };
 
 export const api = {
@@ -182,7 +193,23 @@ export const api = {
   openInSlicer: (modelId: number, rels: string[]) => invoke<void>("open_in_slicer", { modelId, rels }),
   modelFilePaths: (modelId: number, rels: string[]) => invoke<string[]>("model_file_paths", { modelId, rels }),
   dragIcon: () => invoke<string>("drag_icon"),
+  listOrphans: (includeHidden: boolean) => invoke<Orphan[]>("list_orphans", { includeHidden }),
+  reattachOrphan: (orphanId: number, targetId: number) => invoke<void>("reattach_orphan", { orphanId, targetId }),
+  dropOrphan: (orphanId: number) => invoke<void>("drop_orphan", { orphanId }),
+  /** Backups in the configured store, or in `root` during first-run setup. */
+  listBackups: (root: string | null = null) => invoke<BackupInfo[]>("list_backups", { root }),
+  backupNow: () => invoke<string>("backup_now"),
+  restoreBackup: (name: string, root: string | null = null) => invoke<void>("restore_backup", { root, name }),
 };
+
+/** "catalog-20261128-143005Z.sqlite" → a local date and time, or the name if it doesn't parse. */
+export function backupLabel(name: string): string {
+  const m = name.match(/(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})Z/);
+  if (!m) return name;
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]));
+  const when = d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return name.includes("before-restore") ? `${when} (saved before a restore)` : when;
+}
 
 export const libraryLabel = (name: string) => (name === "_Hidden" ? "Hidden" : name);
 

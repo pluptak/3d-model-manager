@@ -8,7 +8,7 @@
 //
 // Expects a fresh dev store (npm --prefix app run dev-store -- --fresh) so counts are known.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { connect, sleep } from "./cdp.mjs";
@@ -142,6 +142,8 @@ await sleep(400);
 await app.screenshot(join(shots, "10-viewer-goblin.png"));
 
 // Pinning a cover gives a new thumbnail; unpinning brings the old one back.
+await app.center('.tile[data-model="Goblin"]');
+await app.waitFor(`!!document.querySelector(${JSON.stringify(tileImg("Goblin"))})`, 30000);
 const before = await app.evaluate(`document.querySelector(${JSON.stringify(tileImg("Goblin"))})?.src`);
 await app.click('[aria-label="Use goblin_body.stl as cover"]');
 await app.waitFor(`(() => { const s = document.querySelector(${JSON.stringify(tileImg("Goblin"))})?.src; return s && s !== ${JSON.stringify(before)}; })()`, 30000);
@@ -393,6 +395,106 @@ while (Date.now() - started < 10000 && !(existsSync(argsFile) && readFileSync(ar
 const slicerArgs = existsSync(argsFile) ? readFileSync(argsFile, "utf8") : "";
 check("open in slicer passes the model's meshes", slicerArgs.includes("knight.stl") && slicerArgs.includes("phone_stand.stl"), slicerArgs.trim().slice(-80));
 await app.screenshot(join(shots, "15-after-store-ops.png"));
+
+// ---------------------------------------------------------------- milestone 5: keeping in step
+// Changes are made on disk, as in Explorer; the store watcher has to notice them.
+const invoke = (cmd, args) => app.evaluate(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`);
+const idOf = async (folder) =>
+  (await invoke("list_models", { query: { includeHidden: true } })).find((m) => m.folder === folder)?.id ?? null;
+const tagsOf = async (id) => (await invoke("get_model", { id, includeHidden: true }))?.tags ?? [];
+const waitScanIdle = () => app.waitFor(`!document.querySelector('.scan-line')?.textContent.startsWith('Scanning')`, 60000);
+const S = (...p) => join(store, ...p);
+await app.click(".panel-close");
+await app.click(".sidebar .nav-item");
+
+const goblinId = await idOf("Goblin");
+renameSync(S("Miniatures", "Goblin"), S("Miniatures", "Goblin warrior"));
+await app.waitFor(`!!document.querySelector('.tile[data-model="Goblin warrior"]')`, 45000);
+check("watcher: an Explorer rename is picked up", true);
+check("rename keeps the same model and its tags", (await idOf("Goblin warrior")) === goblinId && (await tagsOf(goblinId)).includes("dnd"));
+
+renameSync(S("Miniatures", "Goblin warrior"), S("Terrain", "Goblin warrior"));
+await app.waitFor(`document.querySelector('.tile[data-model="Goblin warrior"] .tile-meta')?.textContent.startsWith('Terrain')`, 45000);
+check("a move to another library keeps the model", (await idOf("Goblin warrior")) === goblinId);
+
+// Half the files still match: an orphan with a suggestion.
+await waitScanIdle();
+const cratesId = await idOf("Crates");
+await invoke("set_model_tags", { id: cratesId, tags: ["terrain-kit"] });
+renameSync(S("Terrain", "Crates"), S("Terrain", "Crates new"));
+rmSync(S("Terrain", "Crates new", "crate_small.stl"));
+writeFileSync(S("Terrain", "Crates new", "lid.stl"), "solid lid\nendsolid lid\n");
+await app.waitFor(`!!document.querySelector('[data-nav="orphans"]')`, 45000);
+await waitScanIdle();
+await app.click('[data-nav="orphans"]');
+await app.waitFor(`!!document.querySelector('[data-orphan="Crates"] .orphan-suggestion')`);
+check("orphan suggests the folder with half its files", (await app.evaluate(`document.querySelector('[data-orphan="Crates"] .orphan-suggestion').textContent`)).includes("Crates new"));
+await app.screenshot(join(shots, "16-orphans.png"));
+await app.click('[data-orphan="Crates"] [data-action="reattach-suggested"]');
+await app.waitFor(`!document.querySelector('[data-orphan="Crates"]')`);
+check("reattached: same model, tags back", (await idOf("Crates new")) === cratesId && (await tagsOf(cratesId)).includes("terrain-kit"));
+
+// No match at all: reattach through the picker; and a deleted folder: forget it.
+await waitScanIdle();
+const bitsId = await idOf("Bit organiser");
+renameSync(S("Tools", "Bit organiser"), S("Tools", "Bits"));
+writeFileSync(S("Tools", "Bits", "bit_organiser.stl"), "solid changed\nendsolid changed\n");
+rmSync(S("Tools", "Calipers stand"), { recursive: true });
+await app.waitFor(`document.querySelectorAll('[data-nav="orphans"]').length && document.querySelector('[data-nav="orphans"] .count')?.textContent === '2'`, 45000);
+await waitScanIdle();
+await app.click('[data-nav="orphans"]');
+await app.waitFor(`!!document.querySelector('[data-orphan="Bit organiser"]') && !!document.querySelector('[data-orphan="Calipers stand"]')`);
+check("no suggestion when no files match", !(await app.evaluate(`!!document.querySelector('[data-orphan="Calipers stand"] .orphan-suggestion')`)));
+await app.click('[data-orphan="Bit organiser"] [data-action="reattach-pick"]');
+await app.waitFor(`!!document.querySelector('#picker-title')`);
+await app.type(".dialog-input", "Bits");
+await app.waitFor(`!!document.querySelector('[data-pick="Bits"]')`);
+await app.click('[data-pick="Bits"]');
+await app.waitFor(`!document.querySelector('[data-orphan="Bit organiser"]')`);
+check("reattached through the picker", (await idOf("Bits")) === bitsId);
+await app.click('[data-orphan="Calipers stand"] [data-action="forget"]');
+await answer();
+await app.waitFor(`!document.querySelector('[data-nav="orphans"]')`);
+check("forgotten orphan is gone", (await idOf("Calipers stand")) === null);
+
+// Backups: back up now, change a tag, restore.
+await waitScanIdle();
+const knightId = await idOf("Knight");
+const backupsBefore = files(S("_Backup")).filter((f) => f.startsWith("catalog-2")).length;
+await app.click(".sidebar-foot .ghost-button");
+await app.click('[data-action="backup-now"]');
+await app.waitFor(`document.querySelectorAll('[data-backup^="catalog-2"]').length > ${backupsBefore}`, 20000);
+check("back up now writes to _Backup", files(S("_Backup")).filter((f) => f.startsWith("catalog-2")).length === backupsBefore + 1);
+await app.click(".dialog-actions .ghost-button");
+await invoke("set_model_tags", { id: knightId, tags: ["after-backup"] });
+await waitScanIdle();
+await app.click(".sidebar-foot .ghost-button");
+await app.waitFor(`!!document.querySelector('[data-backup^="catalog-2"] button')`);
+await app.click('[data-backup^="catalog-2"] button');
+await answer();
+await app.waitFor(`!document.querySelector('#settings-title')`, 20000);
+check("restore brings the catalog back", !(await tagsOf(knightId)).includes("after-backup"));
+check("the replaced catalog was saved first", files(S("_Backup")).some((f) => f.startsWith("catalog-before-restore-")));
+
+// The store goes away and comes back.
+await waitScanIdle();
+let movedAway = false;
+try {
+  renameSync(store, `${store}-offline`);
+  movedAway = true;
+} catch (err) {
+  console.log(`(couldn't take the store offline: ${err.code}; skipping that check)`);
+}
+if (movedAway) {
+  await app.click(".toolbar .icon-button:not([aria-pressed])");
+  await app.waitFor(`!!document.querySelector('.unavailable')`, 30000);
+  check("unreachable store shows 'Store unavailable'", (await app.evaluate(`document.querySelector('.unavailable h2').textContent`)) === "Store unavailable");
+  await app.screenshot(join(shots, "17-unavailable.png"));
+  renameSync(`${store}-offline`, store);
+  await app.click(".unavailable .primary");
+  await app.waitFor(`!document.querySelector('.unavailable') && document.querySelectorAll('.tile').length > 0`, 30000);
+  check("Retry brings the store back", true);
+}
 
 app.close();
 console.log(failures.length ? `\n${failures.length} FAILED` : "\nALL PASSED");

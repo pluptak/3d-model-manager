@@ -14,7 +14,12 @@ import { fileURLToPath } from "node:url";
 import { connect, sleep } from "./cdp.mjs";
 
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const shots = resolve(process.argv[2] ?? join(appDir, "dev-data", "screens"));
+const flags = new Set(process.argv.slice(2).filter((a) => a.startsWith("--")));
+const positional = process.argv.slice(2).filter((a) => !a.startsWith("--"));
+// --expect-restore: the store already has catalog backups (e.g. after a full ui-check and a clean
+// close); setup should offer the latest, and accepting it should bring the tags back.
+const expectRestore = flags.has("--expect-restore");
+const shots = resolve(positional[0] ?? join(appDir, "dev-data", "screens"));
 mkdirSync(shots, { recursive: true });
 const store = join(appDir, "dev-data", "store");
 
@@ -37,8 +42,18 @@ await app.evaluate(`document.querySelectorAll('.path-list li button').forEach(b 
 await sleep(200);
 await app.type("#store-root", store);
 await app.click(".dialog .primary");
-await app.waitFor(`document.querySelectorAll('.tile').length === 16`, 60000);
-check("setup saved, store scanned, models shown", true);
+if (expectRestore) {
+  await app.waitFor(`document.querySelector('#dialog-title')?.textContent === 'This store has catalog backups'`, 20000);
+  check("setup offers the store's latest catalog backup", true);
+  await app.screenshot(join(shots, "0c-restore-offer.png"));
+  await app.click('[data-dialog="confirm"]');
+  await app.waitFor(`document.querySelectorAll('.tile').length > 0`, 60000);
+  await app.waitFor(`[...document.querySelectorAll('.tag-cloud .chip')].some(c => c.textContent.startsWith('terrain-kit'))`, 30000);
+  check("restored: tags from the backup are back", true);
+} else {
+  await app.waitFor(`document.querySelectorAll('.tile').length === 19`, 60000);
+  check("setup saved, store scanned, models shown", true);
+}
 check("setup screen gone", !(await app.evaluate(`!!document.querySelector('.first-run')`)));
 await app.screenshot(join(shots, "0b-after-setup.png"));
 

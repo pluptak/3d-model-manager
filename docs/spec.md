@@ -90,9 +90,16 @@ Only 3D files make something an inbox item or a model. A folder holding nothing 
   source URL, designer, the pinned cover, OBJ unit overrides, collections (later), the inbox's ignore list,
   and source URLs
   waiting for confirmation (later).
-- **Backup.** When the app closes, it copies the catalog to `_Backup\catalog-YYYYMMDD-HHMMSS.sqlite` and
-  keeps the last 5 copies. *(default)* Settings has "Restore catalog from backup", and the first run offers it
-  when the store already has a `_Backup` folder.
+- **Backup.** When the app closes (if the store is reachable), it copies the catalog to
+  `_Backup\catalog-YYYYMMDD-HHMMSSZ.sqlite` (UTC) and keeps the last 5 copies. *(default)* Settings lists the
+  backups, with "Back up now" and a Restore button on each. The copy is made with SQLite's backup API into the
+  local cache, then copied to the share as a `.tmp` file and renamed, so `_Backup` never holds half a backup.
+- **Restore** replaces the catalog with the backup and rescans the store. It first saves the catalog it
+  replaces as `catalog-before-restore-….sqlite` (unless it holds no models), and keeps the last 2 of those
+  apart from the ordinary backups. It isn't allowed while a scan is running.
+- **First run** on a store whose `_Backup` already has backups (another PC, a reinstall) asks "This store has
+  catalog backups": Restore brings back the newest ordinary backup before the first scan; "Start empty"
+  scans the files into an empty catalog.
 - **Identity.** A model is a catalog id, never a path. Its path is only where it was last seen.
 
 ### Keeping the catalog in step with the store
@@ -101,6 +108,13 @@ Only 3D files make something an inbox item or a model. A folder holding nothing 
   only changed files re-hashed. The store is under 50 GB, so even the first full hash takes minutes.
 - While the app is open, a filesystem watcher on the store picks up changes, and a full rescan runs every
   10 minutes as a safety net, because watchers on SMB shares miss events. *(default interval)*
+- **The watcher** is armed after each successful scan, so a store that comes back gets it again. It ignores
+  `_Backup`, `_Trash`, Windows clutter and `.tmp` files (the app's own writes), and asks for a rescan once
+  changes have been quiet for 3 seconds.
+- **The periodic rescan** counts from the start of the last scan, whatever started it, so a watcher rescan
+  resets the clock.
+- **One scan at a time.** A scan asked for while one runs (the watcher, the timer, Rescan) runs once more
+  when it ends, however many asked; it never runs two at once or drops the request.
 - Hashes are BLAKE3 of the file content. *(default)*
 
 ### Renames and moves done in Explorer
@@ -108,11 +122,22 @@ Only 3D files make something an inbox item or a model. A folder holding nothing 
 On a rescan, a model whose folder is gone is *missing*, and a folder with no catalog entry is *new*.
 
 1. A new folder whose set of 3D-file hashes equals a missing model's set is that model. It is reattached
-   automatically: it keeps its id, tags and notes, and its path and library are updated.
+   automatically: it keeps its id, tags and notes, and its path and library are updated. Only when exactly
+   one missing model has that set: two missing models with the same files are left to a person.
 2. A new folder holding at least half of a missing model's 3D files *(default threshold)* is listed under
    **Orphaned** with the suggested match. One click reattaches it.
-3. A missing model with no match goes to Orphaned. You reattach it to a folder you pick, or drop its metadata.
+3. A missing model with no match goes to Orphaned. You reattach it to a model you pick ("Reattach to…",
+   searchable), or forget it, which drops its metadata.
 4. A new folder with no match becomes a new model with no metadata.
+
+**Reattaching** merges the folder's model into the orphan: the orphan keeps its id and takes the folder's
+place, files and library; tags and OBJ units are combined; notes, source and designer are taken from the
+folder's model only where the orphan's are empty; the orphan's pinned cover stays if that file is in the
+folder. The folder's own row is then deleted.
+
+**Orphaned** is in the sidebar under Store, with a count, only while there are orphans. Each shows its tags,
+whether it had notes, and how long it has been gone. Hidden models' orphans show only with "Show hidden". A
+model in the trash is neither missing nor an orphan.
 
 A rename or move done in the app never goes through these steps: the app updates the catalog as it moves.
 
@@ -276,8 +301,9 @@ You can pin any image or 3D file as the cover instead (the pin on a file row in 
 - **The cache key** is a hash of the model's file list (path, size, and content hash or modified time) and its
   pinned cover. A changed file or a new pin gives a new key and a new thumbnail; moving or renaming the model
   keeps its thumbnail. The key also carries a renderer version, bumped whenever rendering changes.
-- **Only what's on screen** (and a little beyond) asks for a thumbnail, newest request first, one render at a
-  time; a render that takes over 20 seconds is given up and the tile keeps its icon.
+- **Only what's on screen** (and 300 px beyond it, measured in the grid or inbox list that scrolls) asks for a
+  thumbnail, newest request first, one render at a time; a render that takes over 20 seconds is given up and
+  the tile keeps its icon.
 - **STL normals** in the file are ignored and recomputed from the triangles: some exporters write zero normals,
   which would render black.
 - **Inbox items** get thumbnails the same way, from the files inside the item, zips included.
@@ -363,8 +389,11 @@ Runs when you start it, and the first run offers it when the store doesn't fit t
 
 ## When the store is unreachable
 
-- **v1:** the store shows "Store unavailable" with a Retry button. Inboxes keep working, but filing is
-  disabled.
+- **v1:** the store shows "Store unavailable", naming the path, with Retry and Settings buttons, in place of
+  the models; the sidebar's store line turns red. The app checks again every 15 seconds and picks up with a
+  rescan when the share is back. Inboxes keep working, but filing is refused with a message. Scans that find
+  the store unreachable don't raise a toast each time.
+- Commands that touch the share run off the window's thread, so a share that hangs doesn't freeze the window.
 - **Later:** you can still browse and search from the catalog with cached thumbnails. Opening files, the 3D
   viewer and moves stay disabled until the share is back.
 
@@ -390,7 +419,7 @@ Runs when you start it, and the first run offers it when the store doesn't fit t
 - Catalog backups kept (5)
 - Rescan interval (10 minutes)
 - Ignored inbox items
-- Restore catalog from backup
+- Catalog backups: the list, "Back up now", and Restore on each
 
 ## Tech stack
 

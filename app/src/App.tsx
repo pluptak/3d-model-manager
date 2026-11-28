@@ -15,6 +15,9 @@ import { ClashDialog } from "./components/ClashDialog";
 import { TrashView } from "./components/TrashView";
 import { Dialog } from "./components/Dialog";
 import { ContextMenu } from "./components/ContextMenu";
+import { OrphansView } from "./components/OrphansView";
+import { ModelPicker } from "./components/ModelPicker";
+import { StoreUnavailable } from "./components/StoreUnavailable";
 import { Toasts } from "./components/Toasts";
 
 export default function App() {
@@ -24,6 +27,7 @@ export default function App() {
   const settingsOpen = useApp((s) => s.settingsOpen);
   const selectedId = useApp((s) => s.selectedId);
   const inboxOpen = useApp((s) => s.inboxOpen);
+  const unreachable = useApp((s) => !!s.status?.storeRoot && !s.status.storeReachable);
 
   useEffect(() => {
     void useApp.getState().boot();
@@ -42,24 +46,38 @@ export default function App() {
     return (
       <>
         <SettingsDialog firstRun />
+        <Dialog />
         <Toasts />
       </>
     );
   }
+
+  const content = unreachable ? (
+    <StoreUnavailable />
+  ) : view.kind === "misfits" ? (
+    <MisfitsView />
+  ) : view.kind === "trash" ? (
+    <TrashView />
+  ) : view.kind === "orphans" ? (
+    <OrphansView />
+  ) : (
+    <ModelGrid />
+  );
 
   return (
     <div className="shell">
       <Sidebar />
       <main className="main">
         <Toolbar />
-        {view.kind === "misfits" ? <MisfitsView /> : view.kind === "trash" ? <TrashView /> : <ModelGrid />}
+        {content}
         {inboxOpen && <InboxTray />}
       </main>
-      {selectedId !== null && <ModelPanel />}
+      {selectedId !== null && !unreachable && <ModelPanel />}
       {settingsOpen && <SettingsDialog />}
       <ClashDialog />
       <Dialog />
       <ContextMenu />
+      <ModelPicker />
       <Toasts />
       <div id="drag-ghost" className="drag-ghost" />
     </div>

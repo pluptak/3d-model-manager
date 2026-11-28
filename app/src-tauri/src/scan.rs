@@ -39,6 +39,8 @@ pub struct ScanReport {
     pub files: u64,
     pub hashed: u64,
     pub missing: u64,
+    /// Missing models recognised in a renamed or moved folder (orphans::rematch).
+    pub reattached: u64,
     pub misfits: u64,
     pub millis: u64,
 }
@@ -73,7 +75,7 @@ pub fn scan(conn: &mut Connection, root: &Path, on_progress: impl FnMut(&Progres
 /// Indexes one model folder right away, e.g. just after filing into it. Returns the model id.
 pub fn index_model(conn: &mut Connection, root: &Path, library_name: &str, folder: &str) -> AppResult<i64> {
     let library_id: i64 = conn.query_row("SELECT id FROM libraries WHERE name = ?1", [library_name], |r| r.get(0))?;
-    let model_id = upsert_model(conn, library_id, folder, now_secs())?;
+    let (model_id, _) = upsert_model(conn, library_id, folder, now_secs())?;
     let mut progress = Progress::default();
     let files = read_model_folder(conn, model_id, &root.join(library_name).join(folder), &mut progress, &mut |_: &Progress| {})?;
     write_model(conn, model_id, &files)?;
@@ -144,6 +146,7 @@ fn scan_inner(
     }
 
     let mut seen_models: HashSet<i64> = HashSet::new();
+    let mut new_models: Vec<i64> = Vec::new();
     let mut seen_libraries: Vec<(i64, String)> = Vec::new();
     {
         let tx = conn.transaction()?;
@@ -180,8 +183,11 @@ fn scan_inner(
         }
 
         for folder in model_folders {
-            let model_id = upsert_model(conn, *library_id, &folder, now)?;
+            let (model_id, is_new) = upsert_model(conn, *library_id, &folder, now)?;
             seen_models.insert(model_id);
+            if is_new {
+                new_models.push(model_id);
+            }
             let files = read_model_folder(conn, model_id, &library_dir.join(&folder), &mut progress, on_progress)?;
             write_model(conn, model_id, &files)?;
             progress.models += 1;
@@ -209,9 +215,12 @@ fn scan_inner(
     }
     tx.commit()?;
 
+    // Folders renamed or moved outside the app: give the missing model its new folder back.
+    report.reattached = crate::orphans::rematch(conn, &new_models)? as u64;
+
     report.models = seen_models.len() as u64;
     report.hashed = progress.hashed;
-    report.missing = missing as u64;
+    report.missing = (missing as u64).saturating_sub(report.reattached);
     report.misfits = misfits.len() as u64;
     report.millis = started.elapsed().as_millis() as u64;
     Ok(report)
@@ -220,7 +229,7 @@ fn scan_inner(
 /// Finds the model row for library/folder: the present one, else a missing one with the same path
 /// (it came back), else a new row. A trashed model is never revived: a new folder with its old
 /// name is a different model.
-fn upsert_model(conn: &Connection, library_id: i64, folder: &str, now: i64) -> AppResult<i64> {
+fn upsert_model(conn: &Connection, library_id: i64, folder: &str, now: i64) -> AppResult<(i64, bool)> {
     if let Some(id) = conn
         .query_row(
             "SELECT id FROM models WHERE library_id = ?1 AND folder = ?2 COLLATE NOCASE AND present = 1",
@@ -230,7 +239,7 @@ fn upsert_model(conn: &Connection, library_id: i64, folder: &str, now: i64) -> A
         .optional()?
     {
         conn.execute("UPDATE models SET folder = ?2 WHERE id = ?1", params![id, folder])?;
-        return Ok(id);
+        return Ok((id, false));
     }
     if let Some(id) = conn
         .query_row(
@@ -246,13 +255,13 @@ fn upsert_model(conn: &Connection, library_id: i64, folder: &str, now: i64) -> A
             "UPDATE models SET folder = ?2, present = 1, missing_since = NULL WHERE id = ?1",
             params![id, folder],
         )?;
-        return Ok(id);
+        return Ok((id, false));
     }
     conn.execute(
         "INSERT INTO models (library_id, folder, added_at) VALUES (?1, ?2, ?3)",
         params![library_id, folder, now],
     )?;
-    Ok(conn.last_insert_rowid())
+    Ok((conn.last_insert_rowid(), true))
 }
 
 fn read_model_folder(

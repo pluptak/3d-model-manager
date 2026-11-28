@@ -175,27 +175,43 @@ async function renderImage(bytes: ArrayBuffer, fit: "cover" | "contain"): Promis
   return toPng(canvas);
 }
 
-/** True once the element has come within 300 px of the viewport (and stays true). */
-const observers = new Map<Element, () => void>();
-let io: IntersectionObserver | null = null;
+/**
+ * Calls onVisible once the element comes within 300 px of the visible part of its scrolling
+ * container (the grid, the inbox tray). The observer's root must be that container: with the
+ * viewport as root, the container clips its children before the margin applies, so nothing below
+ * the fold would count as near and thumbnails would only start when scrolled onto the screen.
+ */
+const callbacks = new Map<Element, () => void>();
+const observersByRoot = new Map<Element | null, IntersectionObserver>();
+
+function observerFor(root: Element | null): IntersectionObserver {
+  let io = observersByRoot.get(root);
+  if (!io) {
+    const created: IntersectionObserver = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          if (e.isIntersecting) {
+            callbacks.get(e.target)?.();
+            callbacks.delete(e.target);
+            created.unobserve(e.target);
+          }
+        }
+      },
+      { root, rootMargin: "300px" },
+    );
+    io = created;
+    observersByRoot.set(root, io);
+  }
+  return io;
+}
 
 export function observeVisible(el: Element, onVisible: () => void): () => void {
-  io ??= new IntersectionObserver(
-    (entries) => {
-      for (const e of entries) {
-        if (e.isIntersecting) {
-          observers.get(e.target)?.();
-          observers.delete(e.target);
-          io!.unobserve(e.target);
-        }
-      }
-    },
-    { rootMargin: "300px" },
-  );
-  observers.set(el, onVisible);
+  const root = el.closest(".grid, .tray-body");
+  const io = observerFor(root);
+  callbacks.set(el, onVisible);
   io.observe(el);
   return () => {
-    observers.delete(el);
-    io?.unobserve(el);
+    callbacks.delete(el);
+    io.unobserve(el);
   };
 }

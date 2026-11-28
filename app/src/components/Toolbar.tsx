@@ -44,7 +44,9 @@ export function Toolbar() {
       ? "Doesn't fit the layout"
       : view.kind === "trash"
         ? "Trash"
-        : library
+        : view.kind === "orphans"
+          ? "Orphaned"
+          : library
           ? library.hidden
             ? "Hidden"
             : library.name

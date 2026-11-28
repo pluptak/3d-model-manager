@@ -1529,3 +1529,146 @@ body.dragging * {
   vertical-align: -2px;
   color: var(--muted);
 }
+
+/* ---------- orphans, picker, store unavailable ---------- */
+
+.orphans {
+  padding: 16px 20px 28px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.orphans .intro {
+  margin: 0 0 14px;
+  color: var(--muted);
+  max-width: 760px;
+  line-height: 1.5;
+}
+
+.orphan-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.orphan {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--warn);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.orphan-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.orphan-name {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.orphan-name svg {
+  color: var(--warn);
+  align-self: center;
+}
+
+.orphan-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 12.5px;
+}
+
+.orphan-suggestion {
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--accent-soft);
+  padding: 6px 9px;
+  border-radius: 6px;
+}
+
+.orphan-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: stretch;
+  flex: none;
+}
+
+.primary.small {
+  padding: 4px 11px;
+  font-size: 12.5px;
+}
+
+.picker-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.picker-list button {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+
+.picker-list li + li button {
+  border-top: 1px solid var(--line);
+}
+
+.picker-list button:hover {
+  background: var(--accent-soft);
+}
+
+.picker-empty {
+  padding: 10px;
+}
+
+.unavailable {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+}
+
+.unavailable svg {
+  color: var(--warn);
+}
+
+.unavailable h2 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.unavailable p {
+  margin: 0 0 6px;
+  max-width: 520px;
+  color: var(--muted);
+  line-height: 1.5;
+}

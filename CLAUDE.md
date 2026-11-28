@@ -14,7 +14,8 @@ change (`grep -n "^##" docs/spec.md`). When a change alters behaviour, update th
 ```
 app/                 the app
   src/               React frontend: api.ts (typed commands), store.ts (zustand), components/
-  src-tauri/src/     Rust: commands.rs, catalog.rs (SQLite), scan.rs, layout.rs, settings.rs, paths.rs
+  src-tauri/src/     Rust: commands.rs, catalog.rs (SQLite), scan.rs, orphans.rs, backup.rs, watch.rs,
+                     layout.rs, settings.rs, paths.rs
   scripts/           dev store generator, dev launcher, DevTools UI check
 spikes/              throwaway proofs (spikes/drag-drop); findings live in the spec
 docs/                spec.md, backlog.md
@@ -30,6 +31,8 @@ npm --prefix app run dev-store -- --fresh      # app/dev-data: a generated store
 npm --prefix app run app                       # tauri dev against app/dev-data, DevTools on port 9223
 npm --prefix app run ui-check -- <shots-dir>   # drives the running app, checks, screenshots
 node app/scripts/ui-first-run.mjs <shots-dir>  # first-run setup (start from dev-store -- --fresh --no-settings)
+node app/scripts/ui-first-run.mjs <shots-dir> --expect-restore  # after ui-check and a normal close: delete
+                                               # app/dev-data/appdata, relaunch; setup offers the backup
 npm --prefix app run typecheck
 cargo test --manifest-path app/src-tauri/Cargo.toml
 ```
@@ -76,6 +79,21 @@ user concrete steps.
 - **Store operations are single folder renames** (`ops.rs`): rename on disk, then update the catalog, and undo
   the rename if the update fails. A trashed model keeps its row (`present = 0`, `trash_path` set); nothing
   may revive or orphan it. Operations add their model to `filed_during_scan` so a concurrent scan keeps it.
+- **Scans go through `request_scan`** (`commands.rs`): a request while one runs sets `scan_again` and the
+  running loop goes round once more. Never start a second scan thread. The store watcher is armed only after
+  a successful scan, and ignores `_Backup`, `_Trash` and `.tmp` so the app's own writes don't trigger scans.
+- **Re-matching keeps the old row** (`orphans.rs`): the new folder's row is merged into the missing one
+  (`merge_into`) and deleted, so the id, tags and notes survive. Auto-reattach needs exactly one missing model
+  with an identical, non-empty 3D hash set; anything less goes to Orphaned for a person.
+- **Backups are never written in place on the share** (`backup.rs`): SQLite backup API into the local cache,
+  copy to `_Backup` as `.tmp`, then rename. A restore saves the current catalog first, copies the pages into
+  the live connection and re-runs `catalog::migrate`, so an old backup comes up to the current schema.
+- **Commands that touch the store are `async`** so they run off the UI thread; a hanging share must never
+  freeze the window. A new command that reads or writes the store follows suit.
+- **`observeVisible` (`preview/thumbs.ts`) uses the tile's scroll container as the observer root.** With the
+  viewport as root, the grid clips its children first and the 300 px margin does nothing, so tiles below the
+  fold never asked for a thumbnail until scrolled onto the screen. A new scrolling list of thumbnails must be
+  added to its `closest(...)` selector.
 
 ## Docs
 

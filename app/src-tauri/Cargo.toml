@@ -12,7 +12,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-drag = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.37", features = ["bundled", "backup"] }
 blake3 = "1"
 walkdir = "2"
 thiserror = "2"

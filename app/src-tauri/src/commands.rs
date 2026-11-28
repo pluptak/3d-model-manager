@@ -8,13 +8,15 @@ use crate::filing::{self, FileOutcome, FileRequest, PlanItem, Target};
 use crate::gcode::{self, GcodeInfo};
 use crate::inbox::{self, InboxItem};
 use crate::layout;
+use crate::backup::{self, BackupInfo};
 use crate::ops::{self, MoveOutcome, TrashItem};
+use crate::orphans::{self, Orphan};
 use crate::preview::{self, FileInfo, Loc, ReadSeek, Source, ThumbPlan};
 use tauri::ipc::Response;
 use crate::recycle::recycle;
 use crate::scan::{self, ScanReport};
 use crate::settings::{self, Settings};
-use crate::watch::InboxWatcher;
+use crate::watch::{InboxWatcher, StoreWatcher};
 use crate::{paths, AppState};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -51,8 +53,11 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
 
 /// Saves settings; when a store root is set, makes sure `Unsorted` and `_Hidden` exist there
 /// (docs/spec.md, "Libraries") and starts a scan.
+///
+/// Commands that touch the share are `async`: Tauri runs those off the UI thread, so a server that
+/// is down (Windows waits ~30 s on each call) can't freeze the window.
 #[tauri::command]
-pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> AppResult<()> {
+pub async fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> AppResult<()> {
     let mut settings = settings;
     settings.store_root = settings.store_root.map(|s| s.trim().trim_end_matches(['\\', '/']).to_string()).filter(|s| !s.is_empty());
     settings.inboxes = settings.inboxes.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
@@ -70,18 +75,19 @@ pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Setti
         }
     }
     settings::save(&paths::settings_file(), &settings)?;
-    let has_root = settings.store_root.is_some();
+    let root = settings.store_root.clone();
     app.state::<InboxWatcher>().watch(&settings.inboxes);
     *state.settings.lock().unwrap() = settings;
     let _ = app.emit("inbox-changed", ());
-    if has_root {
+    if let Some(root) = root {
+        app.state::<StoreWatcher>().watch(&root);
         start_scan_inner(app, &state)?;
     }
     Ok(())
 }
 
 #[tauri::command]
-pub fn get_status(state: State<'_, AppState>) -> AppResult<Status> {
+pub async fn get_status(state: State<'_, AppState>) -> AppResult<Status> {
     let root = state.settings.lock().unwrap().store_root.clone();
     let reachable = root.as_deref().map(|r| Path::new(r).is_dir()).unwrap_or(false);
     let last_scan = catalog::last_scan(&state.db.lock().unwrap())?;
@@ -94,41 +100,68 @@ pub fn get_status(state: State<'_, AppState>) -> AppResult<Status> {
     })
 }
 
-/// Returns false when a scan is already running.
+/// Returns false when a scan was already running (it will go round once more).
 #[tauri::command]
 pub fn start_scan(app: AppHandle, state: State<'_, AppState>) -> AppResult<bool> {
     start_scan_inner(app, &state)
 }
 
+/// Asks for a scan from anywhere (the store watcher, the periodic timer).
+pub fn request_scan(app: &AppHandle) -> AppResult<bool> {
+    let state = app.state::<AppState>();
+    start_scan_inner(app.clone(), &state)
+}
+
+/// One scan at a time. A request while one runs sets `scan_again`, and the running scan goes round
+/// once more when it finishes, so a burst of changes is neither lost nor scanned in parallel.
 fn start_scan_inner(app: AppHandle, state: &AppState) -> AppResult<bool> {
-    let root = PathBuf::from(store_root(state)?);
+    store_root(state)?;
     if state.scanning.swap(true, Ordering::SeqCst) {
+        state.scan_again.store(true, Ordering::SeqCst);
         return Ok(false);
     }
-    let flag = state.scanning.clone();
+    let scanning = state.scanning.clone();
+    let again = state.scan_again.clone();
+    let last_start = state.last_scan_start.clone();
     let filed = state.filed_during_scan.clone();
-    filed.lock().unwrap().clear();
-    std::thread::spawn(move || {
+    std::thread::spawn(move || loop {
+        again.store(false, Ordering::SeqCst);
+        filed.lock().unwrap().clear();
+        last_start.store(catalog::now_secs(), Ordering::SeqCst);
+        // Settings may have changed between rounds.
+        let root = app.state::<AppState>().settings.lock().unwrap().store_root.clone();
         let mut last = Instant::now() - Duration::from_secs(1);
-        let result = catalog::open(&paths::catalog_file()).and_then(|mut conn| {
-            scan::scan_keeping(
-                &mut conn,
-                &root,
-                |p| {
-                    if last.elapsed() >= Duration::from_millis(150) {
-                        last = Instant::now();
-                        let _ = app.emit("scan-progress", p);
-                    }
-                },
-                || filed.lock().unwrap().drain(..).collect(),
-            )
-        });
-        flag.store(false, Ordering::SeqCst);
+        let result = match root.as_deref() {
+            None => Err(msg("No store folder is set")),
+            Some(root) => catalog::open(&paths::catalog_file()).and_then(|mut conn| {
+                scan::scan_keeping(
+                    &mut conn,
+                    Path::new(root),
+                    |p| {
+                        if last.elapsed() >= Duration::from_millis(150) {
+                            last = Instant::now();
+                            let _ = app.emit("scan-progress", p);
+                        }
+                    },
+                    || filed.lock().unwrap().drain(..).collect(),
+                )
+            }),
+        };
+        // The share may have come back: make sure the store is being watched.
+        if let (Ok(_), Some(root)) = (&result, root.as_deref()) {
+            app.state::<StoreWatcher>().watch(root);
+        }
         let payload = match result {
             Ok(report) => ScanFinished { ok: true, report: Some(report), error: None },
             Err(e) => ScanFinished { ok: false, report: None, error: Some(e.to_string()) },
         };
         let _ = app.emit("scan-finished", payload);
+        scanning.store(false, Ordering::SeqCst);
+        // A request that arrived meanwhile: take the scan flag back and go round again.
+        if again.load(Ordering::SeqCst) && !scanning.swap(true, Ordering::SeqCst) {
+            continue;
+        }
+        break;
     });
     Ok(true)
 }
@@ -218,7 +251,7 @@ pub async fn list_inbox(state: State<'_, AppState>) -> AppResult<InboxListing> {
 }
 
 #[tauri::command]
-pub fn plan_filing(state: State<'_, AppState>, paths: Vec<String>, target: Target) -> AppResult<Vec<PlanItem>> {
+pub async fn plan_filing(state: State<'_, AppState>, paths: Vec<String>, target: Target) -> AppResult<Vec<PlanItem>> {
     let root = store_root(&state)?;
     filing::plan(&state.db.lock().unwrap(), Path::new(&root), &paths, &target)
 }
@@ -257,7 +290,7 @@ fn inbox_child(state: &AppState, path: &str) -> AppResult<PathBuf> {
 }
 
 #[tauri::command]
-pub fn recycle_items(state: State<'_, AppState>, paths: Vec<String>) -> AppResult<()> {
+pub async fn recycle_items(state: State<'_, AppState>, paths: Vec<String>) -> AppResult<()> {
     let mut failures = Vec::new();
     for path in &paths {
         if let Err(e) = inbox_child(&state, path).and_then(|p| recycle(&p).map_err(Into::into)) {
@@ -268,7 +301,7 @@ pub fn recycle_items(state: State<'_, AppState>, paths: Vec<String>) -> AppResul
 }
 
 #[tauri::command]
-pub fn ignore_items(state: State<'_, AppState>, paths: Vec<String>) -> AppResult<()> {
+pub async fn ignore_items(state: State<'_, AppState>, paths: Vec<String>) -> AppResult<()> {
     for path in &paths {
         let p = inbox_child(&state, path)?;
         let fp = inbox::fingerprint(&p)?;
@@ -445,46 +478,46 @@ fn touch(state: &AppState, id: i64) {
 }
 
 #[tauri::command]
-pub fn create_library(state: State<'_, AppState>, name: String) -> AppResult<i64> {
+pub async fn create_library(state: State<'_, AppState>, name: String) -> AppResult<i64> {
     let root = store_root(&state)?;
     ops::create_library(&state.db.lock().unwrap(), Path::new(&root), &name)
 }
 
 #[tauri::command]
-pub fn rename_library(state: State<'_, AppState>, id: i64, name: String) -> AppResult<String> {
+pub async fn rename_library(state: State<'_, AppState>, id: i64, name: String) -> AppResult<String> {
     let root = store_root(&state)?;
     ops::rename_library(&mut state.db.lock().unwrap(), Path::new(&root), id, &name)
 }
 
 #[tauri::command]
-pub fn delete_library(state: State<'_, AppState>, id: i64) -> AppResult<()> {
+pub async fn delete_library(state: State<'_, AppState>, id: i64) -> AppResult<()> {
     let root = store_root(&state)?;
     ops::delete_library(&state.db.lock().unwrap(), Path::new(&root), id)
 }
 
 #[tauri::command]
-pub fn rename_model(state: State<'_, AppState>, id: i64, name: String) -> AppResult<String> {
+pub async fn rename_model(state: State<'_, AppState>, id: i64, name: String) -> AppResult<String> {
     let root = store_root(&state)?;
     touch(&state, id);
     ops::rename_model(&state.db.lock().unwrap(), Path::new(&root), id, &name)
 }
 
 #[tauri::command]
-pub fn move_model(state: State<'_, AppState>, id: i64, library_id: i64, suffix: bool) -> AppResult<MoveOutcome> {
+pub async fn move_model(state: State<'_, AppState>, id: i64, library_id: i64, suffix: bool) -> AppResult<MoveOutcome> {
     let root = store_root(&state)?;
     touch(&state, id);
     ops::move_model(&state.db.lock().unwrap(), Path::new(&root), id, library_id, suffix)
 }
 
 #[tauri::command]
-pub fn hide_model(state: State<'_, AppState>, id: i64) -> AppResult<MoveOutcome> {
+pub async fn hide_model(state: State<'_, AppState>, id: i64) -> AppResult<MoveOutcome> {
     let root = store_root(&state)?;
     touch(&state, id);
     ops::hide_model(&state.db.lock().unwrap(), Path::new(&root), id)
 }
 
 #[tauri::command]
-pub fn trash_model(state: State<'_, AppState>, id: i64) -> AppResult<()> {
+pub async fn trash_model(state: State<'_, AppState>, id: i64) -> AppResult<()> {
     let root = store_root(&state)?;
     ops::trash_model(&state.db.lock().unwrap(), Path::new(&root), id)
 }
@@ -495,7 +528,7 @@ pub fn list_trash(state: State<'_, AppState>, include_hidden: bool) -> AppResult
 }
 
 #[tauri::command]
-pub fn restore_model(state: State<'_, AppState>, id: i64, suffix: bool) -> AppResult<MoveOutcome> {
+pub async fn restore_model(state: State<'_, AppState>, id: i64, suffix: bool) -> AppResult<MoveOutcome> {
     let root = store_root(&state)?;
     touch(&state, id);
     ops::restore_model(&state.db.lock().unwrap(), Path::new(&root), id, suffix)
@@ -503,14 +536,14 @@ pub fn restore_model(state: State<'_, AppState>, id: i64, suffix: bool) -> AppRe
 
 /// "Empty trash now": everything in the trash that is visible right now.
 #[tauri::command]
-pub fn empty_trash(state: State<'_, AppState>, include_hidden: bool) -> AppResult<usize> {
+pub async fn empty_trash(state: State<'_, AppState>, include_hidden: bool) -> AppResult<usize> {
     let root = store_root(&state)?;
     ops::empty_trash(&state.db.lock().unwrap(), Path::new(&root), None, include_hidden)
 }
 
 /// Opens the given files of a model (or its default set) in the slicer chosen in settings.
 #[tauri::command]
-pub fn open_in_slicer(state: State<'_, AppState>, model_id: i64, rels: Vec<String>) -> AppResult<()> {
+pub async fn open_in_slicer(state: State<'_, AppState>, model_id: i64, rels: Vec<String>) -> AppResult<()> {
     let (root, slicer) = {
         let s = state.settings.lock().unwrap();
         (s.store_root.clone().ok_or_else(|| msg("No store folder is set"))?, s.slicer_path.clone())
@@ -537,6 +570,78 @@ pub fn model_file_paths(state: State<'_, AppState>, model_id: i64, rels: Vec<Str
         .collect())
 }
 
+// ---------------------------------------------------------------------------------------------
+// Orphans and backups (orphans.rs, backup.rs)
+
+#[tauri::command]
+pub fn list_orphans(state: State<'_, AppState>, include_hidden: bool) -> AppResult<Vec<Orphan>> {
+    orphans::list_orphans(&state.db.lock().unwrap(), include_hidden)
+}
+
+#[tauri::command]
+pub fn reattach_orphan(state: State<'_, AppState>, orphan_id: i64, target_id: i64) -> AppResult<()> {
+    touch(&state, orphan_id);
+    orphans::reattach(&mut state.db.lock().unwrap(), orphan_id, target_id)
+}
+
+#[tauri::command]
+pub fn drop_orphan(state: State<'_, AppState>, orphan_id: i64) -> AppResult<()> {
+    orphans::drop_orphan(&state.db.lock().unwrap(), orphan_id)
+}
+
+/// The backups in a store's _Backup folder: the configured store, or `root` (first-run setup,
+/// before settings are saved).
+#[tauri::command]
+pub async fn list_backups(state: State<'_, AppState>, root: Option<String>) -> AppResult<Vec<BackupInfo>> {
+    let root = match root {
+        Some(r) => r,
+        None => store_root(&state)?,
+    };
+    backup::list_backups(Path::new(&root))
+}
+
+#[tauri::command]
+pub async fn backup_now(state: State<'_, AppState>) -> AppResult<String> {
+    let root = store_root(&state)?;
+    let keep = state.settings.lock().unwrap().backups_kept as usize;
+    let path = backup::write_backup(&state.db.lock().unwrap(), Path::new(&root), keep)?;
+    Ok(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+}
+
+/// Replaces the catalog with a backup, then (with a store configured) rescans so the index matches
+/// the store again. Refused while a scan runs.
+#[tauri::command]
+pub async fn restore_backup(app: AppHandle, state: State<'_, AppState>, root: Option<String>, name: String) -> AppResult<()> {
+    if state.scanning.load(Ordering::SeqCst) {
+        return Err(msg("A scan is running; restore when it has finished"));
+    }
+    let configured = state.settings.lock().unwrap().store_root.clone();
+    let root = root.or(configured.clone()).ok_or_else(|| msg("No store folder is set"))?;
+    backup::restore(&mut state.db.lock().unwrap(), Path::new(&root), &name)?;
+    if configured.is_some() {
+        start_scan_inner(app, &state)?;
+    }
+    Ok(())
+}
+
+/// Writes the closing backup (docs/spec.md, "The catalog"). Quietly skipped when the share is down.
+pub fn backup_on_exit(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let (root, keep) = {
+        let s = state.settings.lock().unwrap();
+        (s.store_root.clone(), s.backups_kept as usize)
+    };
+    let Some(root) = root else { return };
+    if !Path::new(&root).is_dir() {
+        return;
+    }
+    let db = state.db.lock().unwrap();
+    match backup::write_backup(&db, Path::new(&root), keep) {
+        Ok(path) => eprintln!("backup: wrote {}", path.display()),
+        Err(e) => eprintln!("backup: {e}"),
+    }
+}
+
 /// The picture Windows shows under the cursor while dragging files out.
 #[tauri::command]
 pub fn drag_icon() -> AppResult<String> {
@@ -550,7 +655,7 @@ pub fn drag_icon() -> AppResult<String> {
 
 /// Opens a folder in Explorer. Only paths inside the store root are allowed.
 #[tauri::command]
-pub fn open_in_explorer(state: State<'_, AppState>, path: String) -> AppResult<()> {
+pub async fn open_in_explorer(state: State<'_, AppState>, path: String) -> AppResult<()> {
     let root = store_root(&state)?;
     let target = PathBuf::from(&path);
     if !target.starts_with(&root) {

@@ -128,7 +128,7 @@ fn configure(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
-fn migrate(conn: &Connection) -> AppResult<()> {
+pub fn migrate(conn: &Connection) -> AppResult<()> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version < 1 {
         conn.execute_batch(SCHEMA_V1)?;

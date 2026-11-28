@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { downloadDir } from "@tauri-apps/api/path";
 import { errorText, useApp } from "../store";
-import { api, type IgnoredItem, type Settings } from "../api";
+import { api, backupLabel, formatSize, type BackupInfo, type IgnoredItem, type Settings } from "../api";
 import { Icon } from "./Icon";
 
 async function pickFolder(title: string): Promise<string | null> {
@@ -32,6 +32,27 @@ export function SettingsDialog({ firstRun = false }: { firstRun?: boolean }) {
 
   const submit = async () => {
     setSaving(true);
+    // First run on a store that already has catalog backups (another PC, a reinstall): offer the
+    // newest, before the first scan (docs/spec.md, "The catalog").
+    if (firstRun && draft.storeRoot?.trim()) {
+      const root = draft.storeRoot.trim();
+      const latest = (await api.listBackups(root).catch(() => [] as BackupInfo[])).find((b) => !b.name.includes("before-restore"));
+      if (latest) {
+        const restore = await useApp.getState().ask({
+          title: "This store has catalog backups",
+          body: `Restore tags, notes, sources and covers from the latest backup (${backupLabel(latest.name)})? Otherwise the app starts with an empty catalog and only the files are scanned.`,
+          confirmLabel: "Restore",
+          cancelLabel: "Start empty",
+        });
+        if (restore) {
+          try {
+            await api.restoreBackup(latest.name, root);
+          } catch (err) {
+            useApp.getState().toast(errorText(err), "error");
+          }
+        }
+      }
+    }
     await saveSettings(draft);
     setSaving(false);
   };
@@ -135,6 +156,7 @@ export function SettingsDialog({ firstRun = false }: { firstRun?: boolean }) {
               <NumberField label="Rescan every (minutes)" value={draft.rescanMinutes} min={1} onChange={(rescanMinutes) => update({ rescanMinutes })} />
             </div>
 
+            <BackupList />
             <IgnoredList />
           </>
         )}
@@ -151,6 +173,49 @@ export function SettingsDialog({ firstRun = false }: { firstRun?: boolean }) {
         </div>
       </div>
     </div>
+  );
+}
+
+/** Catalog backups in the store's _Backup folder: back up now, or restore one. */
+function BackupList() {
+  const [items, setItems] = useState<BackupInfo[] | null>(null);
+  const { backupNow, restoreBackup, openSettings } = useApp.getState();
+  const load = () => api.listBackups().then(setItems, () => setItems([]));
+  useEffect(() => {
+    void load();
+    // Loads once when the dialog opens.
+  }, []);
+
+  return (
+    <section className="field">
+      <label>Catalog backups</label>
+      <p className="hint">
+        Tags, notes and the rest live only in the catalog, so it's copied to the store's <code>_Backup</code> folder whenever the
+        app closes.
+      </p>
+      {items && items.length > 0 && (
+        <ul className="path-list">
+          {items.map((b) => (
+            <li key={b.name} data-backup={b.name}>
+              <span title={b.name}>
+                {backupLabel(b.name)} <span className="subtle">· {formatSize(b.size)}</span>
+              </span>
+              <button
+                className="ghost-button small"
+                onClick={async () => {
+                  if (await restoreBackup(b.name, backupLabel(b.name))) openSettings(false);
+                }}
+              >
+                Restore
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <button className="ghost-button" data-action="backup-now" onClick={async () => (await backupNow()) && void load()}>
+        Back up now
+      </button>
+    </section>
   );
 }
 

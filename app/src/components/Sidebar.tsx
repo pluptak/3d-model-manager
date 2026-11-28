@@ -16,6 +16,7 @@ export function Sidebar() {
   const inboxOpen = useApp((s) => s.inboxOpen);
   const dropHover = useApp((s) => s.dropHover);
   const trash = useApp((s) => s.trash);
+  const orphans = useApp((s) => s.orphans);
   const { setView, setTag, openSettings, toggleInbox, createLibrary, renameLibrary, deleteLibrary, openMenu } = useApp.getState();
 
   const total = libraries.reduce((n, l) => n + l.modelCount, 0);
@@ -72,6 +73,13 @@ export function Sidebar() {
           <Icon name="alert" />
           <span className="label">Doesn't fit the layout</span>
           <span className="count warn">{misfits.length}</span>
+        </button>
+      )}
+      {orphans.length > 0 && (
+        <button className={`nav-item ${view.kind === "orphans" ? "active" : ""}`} onClick={() => setView({ kind: "orphans" })} data-nav="orphans">
+          <Icon name="alert" />
+          <span className="label">Orphaned</span>
+          <span className="count warn">{orphans.length}</span>
         </button>
       )}
       <button className={`nav-item ${view.kind === "trash" ? "active" : ""}`} onClick={() => setView({ kind: "trash" })} data-nav="trash">

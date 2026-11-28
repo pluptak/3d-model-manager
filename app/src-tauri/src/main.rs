@@ -6,6 +6,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod backup;
 mod catalog;
 mod commands;
 mod error;
@@ -14,6 +15,7 @@ mod gcode;
 mod inbox;
 mod layout;
 mod ops;
+mod orphans;
 mod paths;
 mod preview;
 mod recycle;
@@ -21,7 +23,9 @@ mod scan;
 mod settings;
 mod watch;
 
-use std::sync::{atomic::AtomicBool, Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::Manager;
 
 pub struct AppState {
@@ -29,9 +33,13 @@ pub struct AppState {
     /// The UI's connection. The scanner and filing open their own, so they never hold this lock.
     pub db: Mutex<rusqlite::Connection>,
     pub scanning: Arc<AtomicBool>,
+    /// Set when a scan is requested while one runs: the running scan goes round once more.
+    pub scan_again: Arc<AtomicBool>,
+    /// When the last scan started, in seconds; the periodic rescan counts from it.
+    pub last_scan_start: Arc<AtomicI64>,
     /// Filing runs one batch at a time.
     pub filing: Mutex<()>,
-    /// Models created by filing while a scan runs, so the scan doesn't mark them missing.
+    /// Models created or moved by the app while a scan runs, so the scan doesn't mark them missing.
     pub filed_during_scan: Arc<Mutex<Vec<i64>>>,
 }
 
@@ -44,13 +52,15 @@ fn main() {
     let inboxes = settings.inboxes.clone();
     let trash = (settings.store_root.clone(), settings.trash_days);
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_drag::init())
         .manage(AppState {
             settings: Mutex::new(settings),
             db: Mutex::new(db),
             scanning: Arc::new(AtomicBool::new(false)),
+            scan_again: Arc::new(AtomicBool::new(false)),
+            last_scan_start: Arc::new(AtomicI64::new(0)),
             filing: Mutex::new(()),
             filed_during_scan: Arc::new(Mutex::new(Vec::new())),
         })
@@ -58,6 +68,26 @@ fn main() {
             let watcher = watch::InboxWatcher::new(app.handle().clone());
             watcher.watch(&inboxes);
             app.manage(watcher);
+
+            // The store watcher asks for a rescan after changes settle. It's armed by the first
+            // successful scan (and re-armed after the share comes back).
+            let handle = app.handle().clone();
+            app.manage(watch::StoreWatcher::new(move || {
+                let _ = commands::request_scan(&handle);
+            }));
+
+            // The periodic rescan: the safety net for events an SMB watcher misses.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(30));
+                let state = handle.state::<AppState>();
+                let minutes = state.settings.lock().unwrap().rescan_minutes.max(1) as i64;
+                let since = catalog::now_secs() - state.last_scan_start.load(Ordering::SeqCst);
+                if since >= minutes * 60 {
+                    let _ = commands::request_scan(&handle);
+                }
+            });
+
             // The page loads cached thumbnails through the asset protocol; only that folder is readable.
             let thumbs = preview::thumbs_dir();
             std::fs::create_dir_all(&thumbs)?;
@@ -126,7 +156,20 @@ fn main() {
             commands::open_in_slicer,
             commands::model_file_paths,
             commands::drag_icon,
+            commands::list_orphans,
+            commands::reattach_orphan,
+            commands::drop_orphan,
+            commands::list_backups,
+            commands::backup_now,
+            commands::restore_backup,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building the app");
+
+    // The catalog is backed up to the store when the app closes.
+    app.run(|handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            commands::backup_on_exit(handle);
+        }
+    });
 }

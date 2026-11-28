@@ -27,10 +27,19 @@ import {
   type TagCount,
   type Target,
   type TrashItem,
+  type Orphan,
   libraryLabel,
 } from "./api";
 
-export type View = { kind: "all" } | { kind: "library"; id: number } | { kind: "misfits" } | { kind: "trash" };
+export type View =
+  | { kind: "all" }
+  | { kind: "library"; id: number }
+  | { kind: "misfits" }
+  | { kind: "trash" }
+  | { kind: "orphans" };
+
+/** "Reattach to…": pick a model in the store. */
+type PickerState = { title: string; resolve: (modelId: number | null) => void };
 
 type Toast = { id: number; text: string; tone: "info" | "error"; action?: { label: string; run: () => void } };
 
@@ -40,6 +49,7 @@ export type DialogSpec = {
   body?: string;
   input?: string;
   confirmLabel: string;
+  cancelLabel?: string;
   danger?: boolean;
 };
 type DialogState = DialogSpec & { resolve: (value: string | true | null) => void };
@@ -89,8 +99,10 @@ type AppState = {
   dropHover: string | null;
   clash: ClashPrompt | null;
   trash: TrashItem[];
+  orphans: Orphan[];
   dialog: DialogState | null;
   menu: MenuState | null;
+  picker: PickerState | null;
 
   boot: () => Promise<void>;
   refresh: () => Promise<void>;
@@ -123,6 +135,13 @@ type AppState = {
   emptyTrash: () => Promise<void>;
   openInSlicer: (modelId: number, rels: string[]) => Promise<void>;
 
+  reattachOrphan: (orphan: Orphan, targetId: number) => Promise<void>;
+  pickAndReattach: (orphan: Orphan) => Promise<void>;
+  dropOrphan: (orphan: Orphan) => Promise<void>;
+  retryStore: () => Promise<void>;
+  backupNow: () => Promise<boolean>;
+  restoreBackup: (name: string, label: string) => Promise<boolean>;
+
   loadInbox: () => Promise<void>;
   toggleInbox: () => void;
   selectInboxItem: (path: string, mode: "single" | "toggle" | "range") => void;
@@ -147,7 +166,7 @@ type Set = (partial: Partial<AppState>) => void;
 async function loadView(get: Get, set: Set) {
   try {
     const { view, search, tag, kind, showHidden, selectedId } = get();
-    const [status, libraries, models, tags, misfits, trash] = await Promise.all([
+    const [status, libraries, models, tags, misfits, trash, orphans] = await Promise.all([
       api.getStatus(),
       api.listLibraries(showHidden),
       api.listModels({
@@ -160,8 +179,10 @@ async function loadView(get: Get, set: Set) {
       api.listTags(showHidden),
       api.listMisfits(showHidden),
       api.listTrash(showHidden),
+      api.listOrphans(showHidden),
     ]);
-    set({ status, libraries, models, tags, misfits, trash });
+    set({ status, libraries, models, tags, misfits, trash, orphans });
+    if (view.kind === "orphans" && !orphans.length) set({ view: { kind: "all" } });
     // A library can vanish (rescan, hidden toggle): fall back to all models.
     if (view.kind === "library" && !libraries.some((l) => l.id === view.id)) set({ view: { kind: "all" } });
     if (selectedId !== null) {
@@ -221,8 +242,10 @@ export const useApp = create<AppState>((set, get) => ({
   dropHover: null,
   clash: null,
   trash: [],
+  orphans: [],
   dialog: null,
   menu: null,
+  picker: null,
 
   boot: async () => {
     const settings = await api.getSettings();
@@ -239,9 +262,16 @@ export const useApp = create<AppState>((set, get) => ({
     });
     await listen<ScanFinished>("scan-finished", (e) => {
       set({ scan: null });
-      if (!e.payload.ok) get().toast(e.payload.error ?? "The scan failed", "error");
+      // An unreachable store shows as its own state; a toast on every periodic attempt would nag.
+      const error = e.payload.error ?? "The scan failed";
+      if (!e.payload.ok && !error.startsWith("Store unavailable")) get().toast(error, "error");
       void get().refresh();
     });
+    // While the store is unreachable, check every 15 s and pick up where we left off when it's back.
+    setInterval(() => {
+      const { status } = get();
+      if (status?.storeRoot && !status.storeReachable) void get().retryStore();
+    }, 15_000);
     await listen("inbox-changed", () => void get().loadInbox());
     // e.g. the trash emptied itself at launch
     await listen("catalog-changed", () => void get().refresh());
@@ -533,6 +563,96 @@ export const useApp = create<AppState>((set, get) => ({
       await get().refresh();
     } catch (err) {
       get().toast(errorText(err), "error");
+    }
+  },
+
+  // ---------- keeping in step ----------
+
+  reattachOrphan: async (orphan, targetId) => {
+    try {
+      await api.reattachOrphan(orphan.modelId, targetId);
+      get().toast(`Reattached “${orphan.folder}”: its tags and notes are back`);
+      await get().refresh();
+    } catch (err) {
+      get().toast(errorText(err), "error");
+    }
+  },
+
+  pickAndReattach: async (orphan) => {
+    const target = await new Promise<number | null>((resolve) =>
+      set({
+        picker: {
+          title: `Reattach “${orphan.folder}” to…`,
+          resolve: (id) => {
+            set({ picker: null });
+            resolve(id);
+          },
+        },
+      }),
+    );
+    if (target !== null) await get().reattachOrphan(orphan, target);
+  },
+
+  dropOrphan: async (orphan) => {
+    const what = [orphan.tags.length ? `${orphan.tags.length} tag${orphan.tags.length === 1 ? "" : "s"}` : "", orphan.hasNotes ? "notes" : ""]
+      .filter(Boolean)
+      .join(" and ");
+    const ok = await get().ask({
+      title: `Forget “${orphan.folder}”?`,
+      body: `Its folder is gone from the store. This drops what the catalog remembers about it${what ? ` (${what})` : ""}. No files are touched.`,
+      confirmLabel: "Forget it",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.dropOrphan(orphan.modelId);
+      await get().refresh();
+    } catch (err) {
+      get().toast(errorText(err), "error");
+    }
+  },
+
+  retryStore: async () => {
+    try {
+      const status = await api.getStatus();
+      set({ status });
+      if (status.storeReachable) {
+        await get().refresh();
+        await api.startScan();
+      }
+    } catch (err) {
+      get().toast(errorText(err), "error");
+    }
+  },
+
+  backupNow: async () => {
+    try {
+      const name = await api.backupNow();
+      get().toast(`Catalog backed up to _Backup\\${name}`);
+      return true;
+    } catch (err) {
+      get().toast(errorText(err), "error");
+      return false;
+    }
+  },
+
+  restoreBackup: async (name, label) => {
+    const ok = await get().ask({
+      title: `Restore the catalog from ${label}?`,
+      body: "Tags, notes, sources and covers go back to how they were then. The current catalog is saved as a backup first, and the store is rescanned afterwards.",
+      confirmLabel: "Restore",
+      danger: true,
+    });
+    if (!ok) return false;
+    try {
+      await api.restoreBackup(name);
+      set({ selectedId: null, detail: null });
+      get().toast("Catalog restored");
+      await get().refresh();
+      return true;
+    } catch (err) {
+      get().toast(errorText(err), "error");
+      return false;
     }
   },
 

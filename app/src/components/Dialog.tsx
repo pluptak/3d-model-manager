@@ -45,7 +45,7 @@ export function Dialog() {
         )}
         <div className="dialog-actions">
           <button className="ghost-button" onClick={cancel} data-dialog="cancel">
-            Cancel
+            {dialog.cancelLabel ?? "Cancel"}
           </button>
           <button
             ref={confirmRef}
