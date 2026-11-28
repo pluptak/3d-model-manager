@@ -18,6 +18,7 @@ import { ContextMenu } from "./components/ContextMenu";
 import { OrphansView } from "./components/OrphansView";
 import { ModelPicker } from "./components/ModelPicker";
 import { StoreUnavailable } from "./components/StoreUnavailable";
+import { TidyView } from "./components/TidyView";
 import { Toasts } from "./components/Toasts";
 
 export default function App() {
@@ -60,6 +61,8 @@ export default function App() {
     <TrashView />
   ) : view.kind === "orphans" ? (
     <OrphansView />
+  ) : view.kind === "tidy" ? (
+    <TidyView />
   ) : (
     <ModelGrid />
   );

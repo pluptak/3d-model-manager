@@ -15,7 +15,7 @@ change (`grep -n "^##" docs/spec.md`). When a change alters behaviour, update th
 app/                 the app
   src/               React frontend: api.ts (typed commands), store.ts (zustand), components/
   src-tauri/src/     Rust: commands.rs, catalog.rs (SQLite), scan.rs, orphans.rs, backup.rs, watch.rs,
-                     layout.rs, settings.rs, paths.rs
+                     tidy.rs, ops.rs, filing.rs, layout.rs, settings.rs, paths.rs
   scripts/           dev store generator, dev launcher, DevTools UI check
 spikes/              throwaway proofs (spikes/drag-drop); findings live in the spec
 docs/                spec.md, backlog.md
@@ -30,7 +30,8 @@ npm --prefix app install
 npm --prefix app run dev-store -- --fresh      # app/dev-data: a generated store, inbox and settings
 npm --prefix app run app                       # tauri dev against app/dev-data, DevTools on port 9223
 npm --prefix app run ui-check -- <shots-dir>   # drives the running app, checks, screenshots
-node app/scripts/ui-first-run.mjs <shots-dir>  # first-run setup (start from dev-store -- --fresh --no-settings)
+node app/scripts/ui-first-run.mjs <shots-dir>  # first-run setup and the tidy-up offer
+                                               # (start from dev-store -- --fresh --no-settings)
 node app/scripts/ui-first-run.mjs <shots-dir> --expect-restore  # after ui-check and a normal close: delete
                                                # app/dev-data/appdata, relaunch; setup offers the backup
 npm --prefix app run typecheck
@@ -60,8 +61,11 @@ user concrete steps.
 - **Only 3D files are hashed**, and only when size or modified time changed.
 - **The hidden library is filtered in SQL.** Every catalog query that lists models, tags or misfits takes
   `include_hidden`; the frontend's `showHidden` is in-memory only and off at launch.
-- **`layout.rs` is the only place that decides** what a file kind is and which folders are reserved
-  (`_`-prefixed; `_Hidden` is the one reserved folder that is a library).
+- **`layout.rs` is the only place that decides** what a file kind is, which folders are reserved
+  (`_`-prefixed; `_Hidden` is the one reserved folder that is a library), and which are inner folders
+  (`is_inner_folder`, `counts_as_direct`: `files\`, `Supported\`, a same-named wrapper). Inner folders decide
+  what is a model for both the scanner's misfits and the tidy-up, so the two agree; never which files the
+  viewer or the slicer gets.
 - **Drag and drop** (spec, "Drag and drop"): Explorer drops through Tauri's native drop, hit-tested with
   `elementFromPoint` after dividing by `devicePixelRatio`; drags inside the app use pointer events, never
   HTML5 drag and drop (broken with the native drop on); drag-out via `tauri-plugin-drag`. Ignore native
@@ -90,6 +94,12 @@ user concrete steps.
   the live connection and re-runs `catalog::migrate`, so an old backup comes up to the current schema.
 - **Commands that touch the store are `async`** so they run off the UI thread; a hanging share must never
   freeze the window. A new command that reads or writes the store follows suit.
+- **The tidy-up (`tidy.rs`) plans from disk, never the catalog, and re-validates every move it gets back**
+  from the window. It writes its `_Backup` log before moving anything, and deletes nothing but Windows clutter
+  files and empty folders (`remove_dir`, which refuses anything with content). `run_tidy` holds the scan flag
+  for the whole run, so watcher and timer requests wait, then rescans. Its catalog update drops or marks
+  missing the gone grouping rows *before* indexing new models, and inserts a fresh row for each, so a reused
+  folder name never revives an old row's metadata. `tidy::tests` hold all of this.
 - **`observeVisible` (`preview/thumbs.ts`) uses the tile's scroll container as the observer root.** With the
   viewport as root, the grid clips its children first and the 300 px margin does nothing, so tiles below the
   fold never asked for a thumbnail until scrolled onto the screen. A new scrolling list of thumbnails must be

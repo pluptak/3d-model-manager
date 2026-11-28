@@ -69,7 +69,7 @@ export function Sidebar() {
 
       <div className="nav-heading">Store</div>
       {misfits.length > 0 && (
-        <button className={`nav-item ${view.kind === "misfits" ? "active" : ""}`} onClick={() => setView({ kind: "misfits" })}>
+        <button className={`nav-item ${view.kind === "misfits" || view.kind === "tidy" ? "active" : ""}`} onClick={() => setView({ kind: "misfits" })}>
           <Icon name="alert" />
           <span className="label">Doesn't fit the layout</span>
           <span className="count warn">{misfits.length}</span>

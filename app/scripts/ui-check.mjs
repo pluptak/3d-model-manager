@@ -1,7 +1,9 @@
 // Drives the running dev app (npm --prefix app run app) over DevTools and checks it end to end
 // against the generated dev store. Milestone 1: libraries, misfits, search, the hidden library,
 // tags and notes. Milestone 2: the inbox, filing by real pointer drags (file, zip, clash, merge
-// onto a tile), Ignore and Recycle, checked on disk. Explorer drops can't be scripted.
+// onto a tile), Ignore and Recycle, checked on disk. Then, in order: thumbnails, the viewer and
+// G-code (3); library and model operations, the trash and the slicer (4); the watcher, orphans,
+// backups and the unreachable store (5); the tidy-up (6). Explorer drops can't be scripted.
 // Screenshots go to the folder given as the first argument (default app/dev-data/screens).
 //
 //   npm --prefix app run ui-check -- <screenshot-folder>
@@ -495,6 +497,85 @@ if (movedAway) {
   await app.waitFor(`!document.querySelector('.unavailable') && document.querySelectorAll('.tile').length > 0`, 30000);
   check("Retry brings the store back", true);
 }
+
+// ---------------------------------------------------------------- milestone 6: the tidy-up
+// More mess, written on disk as in Explorer: a loose file with its photo, a model in a grouping
+// folder whose name is taken, a top-level folder that is really a model, and a download with its
+// files in files\ (which fits).
+await waitScanIdle();
+const misfitsNow = () => invoke("list_misfits", { includeHidden: false }).then((m) => m.map((x) => x.relPath).sort());
+const stl = (name) => `solid ${name}\nendsolid ${name}\n`;
+writeFileSync(S("Tools", "clamp.stl"), stl("clamp"));
+writeFileSync(S("Tools", "clamp.png"), readFileSync(S("Miniatures", "Benchy", "benchy.png")));
+mkdirSync(S("Tools", "Storage", "Cable clip"), { recursive: true });
+writeFileSync(S("Tools", "Storage", "Cable clip", "clip_v2.stl"), stl("clip_v2"));
+mkdirSync(S("Keychain"), { recursive: true });
+writeFileSync(S("Keychain", "keychain.stl"), stl("keychain"));
+mkdirSync(S("Household", "Lamp shade", "files"), { recursive: true });
+mkdirSync(S("Household", "Lamp shade", "images"), { recursive: true });
+writeFileSync(S("Household", "Lamp shade", "files", "shade.stl"), stl("shade"));
+writeFileSync(S("Household", "Lamp shade", "images", "shade.png"), readFileSync(S("Miniatures", "Benchy", "benchy.png")));
+await app.waitFor(`(async () => (await window.__TAURI_INTERNALS__.invoke("list_misfits", { includeHidden: false })).some((m) => m.relPath === "Tools/Storage"))()`, 45000);
+await waitScanIdle();
+const misfitsBefore = await misfitsNow();
+check("a download's files\\ folder fits the layout", !misfitsBefore.some((p) => p.startsWith("Household/Lamp shade")), misfitsBefore.join(", "));
+
+await app.click(".sidebar .nav-item:has(.count.warn)");
+await app.click('[data-action="tidy"]');
+await app.waitFor(`document.querySelectorAll('.tidy-move').length > 0`, 30000);
+const proposed = await app.evaluate(`[...document.querySelectorAll('.tidy-move')].map(li => li.dataset.move + ' -> ' + li.querySelector('.tidy-to b').textContent)`);
+const expected = [
+  "Miniatures\\DnD\\Heroes\\Ranger -> Miniatures\\Ranger",
+  "Miniatures\\DnD\\Monsters\\Orc -> Miniatures\\Orc",
+  "Tools\\clamp.stl -> Tools\\clamp",
+  "Tools\\loose-wrench.stl -> Tools\\loose-wrench",
+  "Tools\\Storage\\Cable clip -> Tools\\Cable clip (3)",
+  "stray-root-file.stl -> Unsorted\\stray-root-file",
+  "Keychain -> Unsorted\\Keychain",
+];
+check("tidy-up proposes the spec's moves", JSON.stringify(proposed) === JSON.stringify(expected), proposed.join(" | "));
+// Labels hold backslashes, which a CSS attribute selector would read as escapes: match on dataset.
+const moveText = (label) =>
+  app.evaluate(`[...document.querySelectorAll('.tidy-move')].find((li) => li.dataset.move === ${JSON.stringify(label)})?.textContent ?? ''`);
+check("in-between folders become tags", (await moveText("Miniatures\\DnD\\Monsters\\Orc")).includes("+dnd") && (await moveText("Miniatures\\DnD\\Monsters\\Orc")).includes("+monsters"));
+check("a loose file takes its same-named photo", (await moveText("Tools\\clamp.stl")).includes("with clamp.png"));
+check("a taken name is shown", (await moveText("Tools\\Storage\\Cable clip")).includes("name taken"));
+check("a top-level model is flagged", (await moveText("Keychain")).includes("Looks like a model"));
+
+await app.click('.tidy-move[data-move="Keychain"] input');
+check("unticking counts", (await app.evaluate(`document.querySelector('.tidy-bar .subtle').textContent`)) === "6 of 7 moves ticked");
+await app.screenshot(join(shots, "18-tidy-review.png"));
+await app.click('[data-action="run-tidy"]');
+await app.waitFor(`!!document.querySelector('[data-tidy="summary"]')`, 60000);
+const summary = await app.evaluate(`document.querySelector('[data-tidy="summary"]').textContent`);
+check("summary: all six moved, empty folders removed", summary.includes("Moved 6 models") && summary.includes("Removed 4 folders left empty"), summary.slice(0, 120));
+await app.screenshot(join(shots, "19-tidy-done.png"));
+
+const onDisk = [
+  "Miniatures/Orc/orc.stl",
+  "Miniatures/Ranger/ranger.stl",
+  "Tools/clamp/clamp.stl",
+  "Tools/clamp/clamp.png",
+  "Tools/loose-wrench/loose-wrench.stl",
+  "Tools/Cable clip (3)/clip_v2.stl",
+  "Unsorted/stray-root-file/stray-root-file.stl",
+  "Keychain/keychain.stl",
+];
+const absent = onDisk.filter((rel) => !exists(rel));
+check("moves done on disk, the unticked one left", absent.length === 0, absent.join(", "));
+check("emptied grouping folders removed", !exists("Miniatures/DnD") && !exists("Tools/Storage"));
+const logName = files(S("_Backup")).find((f) => f.startsWith("tidy-up-") && f.endsWith(".csv"));
+const logText = logName ? readFileSync(S("_Backup", logName), "utf8") : "";
+check("every move logged to _Backup", logText.includes("Miniatures\\DnD\\Monsters\\Orc,Miniatures\\Orc,moved") && logText.includes("Tools\\clamp.png,Tools\\clamp\\clamp.png,moved"), logName ?? "no log");
+
+await app.click('[data-action="tidy-done"]');
+await waitScanIdle();
+await app.waitFor(`(async () => (await window.__TAURI_INTERNALS__.invoke("list_misfits", { includeHidden: false })).length === 2)()`, 30000).catch(() => {});
+const misfitsAfter = await misfitsNow();
+check("left as misfits: only the unticked file and the photos folder", JSON.stringify(misfitsAfter) === JSON.stringify(["Keychain/keychain.stl", "Tools/Reference photos"]), misfitsAfter.join(", "));
+const orcId = await idOf("Orc");
+check("the moved model has its folder tags", orcId !== null && JSON.stringify(await tagsOf(orcId)) === JSON.stringify(["dnd", "monsters"]));
+check("no orphans from the tidy-up", !(await app.evaluate(`!!document.querySelector('[data-nav="orphans"]')`)));
 
 app.close();
 console.log(failures.length ? `\n${failures.length} FAILED` : "\nALL PASSED");

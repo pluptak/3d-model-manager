@@ -1672,3 +1672,178 @@ body.dragging * {
   color: var(--muted);
   line-height: 1.5;
 }
+
+/* ---------- tidy-up ---------- */
+
+.tidy {
+  padding: 16px 20px 0;
+  overflow-y: auto;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.tidy > .intro {
+  margin: 0 0 14px;
+  color: var(--muted);
+  max-width: 760px;
+  line-height: 1.5;
+}
+
+.tidy-group {
+  margin-bottom: 16px;
+}
+
+.tidy-group h3 {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0 0 6px;
+}
+
+.tidy-group h3 .subtle {
+  font-weight: 400;
+  margin-left: 4px;
+}
+
+.tidy-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.tidy-move + .tidy-move {
+  border-top: 1px solid var(--line);
+}
+
+.tidy-move label {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 9px 12px;
+  cursor: pointer;
+}
+
+.tidy-move input {
+  margin-top: 3px;
+  accent-color: var(--accent);
+}
+
+.tidy-move.off .tidy-body {
+  opacity: 0.5;
+}
+
+.tidy-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.tidy-from,
+.tidy-to {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+.tidy-from {
+  color: var(--muted);
+}
+
+.tidy-from svg,
+.tidy-to svg {
+  flex: none;
+  color: var(--faint);
+}
+
+.tidy-to .chip {
+  font-size: 11.5px;
+  padding: 1px 7px;
+}
+
+.tidy-flag {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--warn);
+  font-size: 12.5px;
+}
+
+.tidy-bar {
+  position: sticky;
+  bottom: 0;
+  margin: auto -20px 0;
+  padding: 12px 20px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: flex-end;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+}
+
+.tidy-bar .subtle {
+  margin-right: auto;
+}
+
+.progress-track {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+  margin: 4px 0 10px;
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+
+.tidy-progress p {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.tidy-summary {
+  max-width: 720px;
+  padding: 18px 20px;
+  margin-bottom: 20px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--ok);
+  border-radius: var(--radius);
+}
+
+.tidy-summary h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+}
+
+.tidy-summary h3 {
+  margin: 14px 0 4px;
+  font-size: 13px;
+}
+
+.tidy-summary ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.tidy-summary p {
+  font-size: 13px;
+  margin: 6px 0;
+}
+
+.tidy-failed li {
+  color: var(--danger);
+}

@@ -265,7 +265,8 @@ items: moved, not copied (copy → verify → delete the original).
   Trash, "Doesn't fit the layout" (only when not empty), and tags with their counts. The hidden library is
   listed only while "Show hidden" is on.
 - **Doesn't fit the layout:** loose 3D files in the store root or a library, model folders with no 3D files,
-  and grouping folders (3D files only in subfolders). Each says why; the tidy-up proposes where they go.
+  and grouping folders (3D files only in subfolders, not counting inner folders: see the tidy-up). Each says
+  why; "Tidy up…" at the top opens the tidy-up, which proposes where they go.
 - **Main area:** a thumbnail grid of models, for the library, collection or search you picked, with the
   inbox tray under it.
 - **Search:** model name, file names, tags, notes, source URL and designer. Filters: library, tag and file
@@ -360,32 +361,58 @@ You can pin any image or 3D file as the cover instead (the pin on a file row in 
 
 ## Tidying up the existing store
 
-Runs when you start it, and the first run offers it when the store doesn't fit the layout.
+Runs when you start it ("Tidy up…" on the "Doesn't fit the layout" list). The first run offers it after the
+first scan when there is something to move ("Tidy up the store?", with "Review the tidy-up" and "Not now").
+It reads the store on disk, not the catalog. The hidden library is included only while "Show hidden" is on.
+
+**Inner folders.** A folder named like the folder it's in (a download's wrapper, `Goblin\Goblin\`), or with
+a usual name for a model's own files, belongs to the folder it's in and is never a model of its own. The
+names are `files`, `stl`, `stls`, `stl files`, `3mf`, `obj`, `step`, `models`, `model`, `parts`,
+`print files`, `printfiles`, `gcode`, `g-code`, `supported`, `unsupported`, `presupported`, `pre-supported`,
+`pre supported`, `lychee` and `chitubox` *(default list)*. So a Thingiverse download (`Goblin\files\`,
+`Goblin\images\`) or a miniature with `Supported\` and `Unsupported\` folders stays one model where it is.
+The "Doesn't fit the layout" list counts them the same way. Inner folders only decide what is a model: the
+3D viewer and "Open in slicer" still use the files directly in the folder.
 
 **How it proposes moves:**
 
 1. Each top-level folder is a library, except the reserved `_` folders.
-2. A model is the shallowest folder on a path that directly holds a 3D file. Everything below it stays inside
-   that model.
+2. A model is the shallowest folder on a path that holds a 3D file directly or in its inner folders.
+   Everything below it stays inside that model: the tidy-up never splits a folder up. A folder that holds
+   loose 3D files *and* model-like subfolders is therefore one model.
 3. A model folder that is already directly in a library isn't moved.
 4. A deeper model folder moves up to `<Library>\<its name>`. The folder names in between become tags,
-   lowercased. For example, `Miniatures\DnD\Monsters\Goblin\` becomes `Miniatures\Goblin\` with the tags
-   `dnd` and `monsters`.
-5. A loose 3D file directly in a library, or in an in-between folder, gets its own model folder named after
-   the file. Other files with the same name (`goblin.jpg` next to `goblin.stl`) go with it. *(default)*
-   In-between folder names become tags here too.
-6. 3D files directly in the store root go to `Unsorted\<name>\`.
-7. A top-level folder that directly holds 3D files but has no subfolders that do is probably a model, not a
-   library. It is proposed as `Unsorted\<name>\` and flagged for review.
-8. Name clashes get a `(2)` suffix, shown in the proposal.
-9. Folders left empty afterwards are removed.
+   lowercased, leaving out one that only repeats the model's name. For example,
+   `Miniatures\DnD\Monsters\Goblin\` becomes `Miniatures\Goblin\` with the tags `dnd` and `monsters`.
+5. A loose 3D file directly in a library gets its own model folder named after the file. Other files with
+   the same name (`goblin.jpg` or `goblin.3mf` next to `goblin.stl`) go with it. *(default)*
+6. 3D files directly in the store root go to `Unsorted\<name>\` the same way.
+7. A top-level folder that holds 3D files directly or in inner folders, but none anywhere else below it, is
+   probably a model, not a library. It is proposed as `Unsorted\<name>\` and flagged for review. `Unsorted`
+   and `_Hidden` are never proposed this way.
+8. Name clashes get a ` (2)` suffix (or the next free number), shown as "name taken". A grouping folder the
+   moves leave empty doesn't count as taken, except the one the model itself is in.
+9. Folders left empty afterwards are removed: ones holding nothing but Windows clutter and empty folders.
+   Nothing else is ever deleted.
 
 **Review and run:**
 
-- A before → after list, grouped by library, with the tags each model will get and a checkbox on every
-  move, all ticked. You untick what you disagree with, then run it.
-- Moves are renames on the share, with progress shown and a summary at the end.
-- Every move (from, to) is logged to `_Backup\tidy-up-YYYYMMDD-HHMMSS.csv`. *(default)*
+- A before → after list, grouped by the library each move goes to, with the tags each model will get and a
+  checkbox on every move, all ticked. You untick what you disagree with, then run it.
+- Moves are renames on the share, with progress shown over the whole window. The summary at the end says how
+  many moved, which couldn't and why, any saved under another name, and how many empty folders went.
+- **Nothing half-moved.** Loose files move as a new folder and one rename per file; if one can't move (open
+  in the slicer), the others go back and the folder is removed. A folder that can't be renamed stays as it
+  was. Either way the other moves go ahead.
+- A move whose name is still taken by a folder that another move empties runs after the others. If the name
+  is still taken then (that move was unticked), it gets the next free number, and the summary says so.
+- Every move (from, to, result) and every folder removed is logged to `_Backup\tidy-up-YYYYMMDD-HHMMSSZ.csv`
+  (UTC) as it happens. *(default)* If the log can't be created, nothing moves.
+- No scan runs while it works (the watcher's and the timer's requests wait), and filing waits. A rescan
+  follows.
+- **The catalog.** Each moved model gets a new entry, with the in-between tags plus the tags of the grouping
+  folder it came out of. A grouping folder's entry whose folder is gone is dropped, unless it has notes, a
+  source or a designer: then it goes to Orphaned, where it can be reattached.
 
 ## When the store is unreachable
 

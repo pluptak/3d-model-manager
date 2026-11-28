@@ -72,6 +72,36 @@ pub fn is_hidden_library(name: &str) -> bool {
     name.eq_ignore_ascii_case(HIDDEN_LIBRARY)
 }
 
+/// Usual names for the folder a download keeps a model's own files in (docs/spec.md, "Tidying up the
+/// existing store", inner folders).
+const INNER_FOLDER_NAMES: &[&str] = &[
+    "files", "stl", "stls", "stl files", "3mf", "obj", "step", "models", "model", "parts", "print files", "printfiles",
+    "gcode", "g-code", "supported", "unsupported", "presupported", "pre-supported", "pre supported", "lychee", "chitubox",
+];
+
+/// An inner folder belongs to the folder it's in and is never a model of its own: one with the same
+/// name as its parent (a download's wrapper, `Goblin\Goblin\`), or one with a usual name for a
+/// model's files (`Goblin\files\`, `Goblin\Supported\`).
+pub fn is_inner_folder(name: &str, parent: &str) -> bool {
+    let n = name.trim().to_lowercase();
+    n == parent.trim().to_lowercase() || INNER_FOLDER_NAMES.contains(&n.as_str())
+}
+
+/// Whether a file at `rel` (relative to a model folder named `model`, '/'-separated) counts as
+/// directly in the model: in the folder itself, or only inside inner folders.
+pub fn counts_as_direct(model: &str, rel: &str) -> bool {
+    let mut parent = model;
+    let mut dirs: Vec<&str> = rel.split('/').collect();
+    dirs.pop(); // the file's own name
+    for dir in dirs {
+        if !is_inner_folder(dir, parent) {
+            return false;
+        }
+        parent = dir;
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,5 +133,17 @@ mod tests {
         assert!(!is_library_dir("_Trash"));
         assert!(!is_library_dir("_Backup"));
         assert!(!is_library_dir("_anything"));
+    }
+
+    #[test]
+    fn inner_folders_belong_to_the_model() {
+        assert!(counts_as_direct("Goblin", "goblin.stl"));
+        assert!(counts_as_direct("Goblin", "files/goblin.stl"));
+        assert!(counts_as_direct("Goblin", "Supported/goblin.stl"));
+        assert!(counts_as_direct("Goblin", "STL/Supported/goblin.stl"));
+        assert!(counts_as_direct("Goblin", "goblin/goblin.stl"), "a wrapper with the same name");
+        assert!(!counts_as_direct("DnD", "Monsters/Orc/orc.stl"));
+        assert!(!counts_as_direct("Goblin", "v2/goblin.stl"));
+        assert!(!counts_as_direct("Goblin", "files/v2/goblin.stl"));
     }
 }

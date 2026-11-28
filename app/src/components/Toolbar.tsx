@@ -46,6 +46,8 @@ export function Toolbar() {
         ? "Trash"
         : view.kind === "orphans"
           ? "Orphaned"
+          : view.kind === "tidy"
+          ? "Tidy up the store"
           : library
           ? library.hidden
             ? "Hidden"

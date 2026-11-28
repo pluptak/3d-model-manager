@@ -5,8 +5,9 @@
 //   node app/scripts/ui-first-run.mjs <screenshot-folder>
 //
 // Checks the setup screen shows, Downloads is suggested as an inbox, and that entering the dev store
-// and pressing Start saves settings, scans and shows the models. The suggested Downloads inbox is
-// removed before saving, so a dev run never watches the real Downloads folder.
+// and pressing Start saves settings, scans and shows the models, then offers the tidy-up (the dev
+// store doesn't fit Library\Model). The suggested Downloads inbox is removed before saving, so a dev
+// run never watches the real Downloads folder.
 
 import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -55,6 +56,21 @@ if (expectRestore) {
   check("setup saved, store scanned, models shown", true);
 }
 check("setup screen gone", !(await app.evaluate(`!!document.querySelector('.first-run')`)));
+
+// The first scan finds things that don't fit Library\Model, so setup offers the tidy-up. (After a
+// full ui-check the store may still hold the unticked move, so it's optional with --expect-restore.)
+const offered = await app
+  .waitFor(`document.querySelector('#dialog-title')?.textContent === 'Tidy up the store?'`, 30000)
+  .then(() => true, () => false);
+if (!expectRestore) {
+  const body = offered ? await app.evaluate(`document.querySelector('.dialog .intro').textContent`) : "";
+  check("first run offers the tidy-up", offered && body.startsWith("4 folders and files"), body.slice(0, 60));
+  await app.screenshot(join(shots, "0d-tidy-offer.png"));
+}
+if (offered) {
+  await app.click('[data-dialog="cancel"]');
+  await sleep(300);
+}
 await app.screenshot(join(shots, "0b-after-setup.png"));
 
 app.close();

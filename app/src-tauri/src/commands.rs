@@ -16,6 +16,7 @@ use tauri::ipc::Response;
 use crate::recycle::recycle;
 use crate::scan::{self, ScanReport};
 use crate::settings::{self, Settings};
+use crate::tidy::{self, TidyMove, TidyPlan, TidyResult};
 use crate::watch::{InboxWatcher, StoreWatcher};
 use crate::{paths, AppState};
 use serde::Serialize;
@@ -622,6 +623,42 @@ pub async fn restore_backup(app: AppHandle, state: State<'_, AppState>, root: Op
         start_scan_inner(app, &state)?;
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TidyProgress {
+    pub done: usize,
+    pub total: usize,
+    pub current: String,
+}
+
+/// The tidy-up's proposals (docs/spec.md, "Tidying up the existing store"), read from disk.
+#[tauri::command]
+pub async fn plan_tidy(state: State<'_, AppState>, include_hidden: bool) -> AppResult<TidyPlan> {
+    let root = store_root(&state)?;
+    tidy::plan(Path::new(&root), include_hidden)
+}
+
+/// Runs the moves a person kept ticked, emitting "tidy-progress". It holds the scan flag while it
+/// runs, so scans the watcher or the timer ask for wait (scan_again) instead of walking a store
+/// that is being rearranged, and filing waits on the filing lock. A rescan follows.
+#[tauri::command]
+pub async fn run_tidy(app: AppHandle, state: State<'_, AppState>, moves: Vec<TidyMove>) -> AppResult<TidyResult> {
+    let root = PathBuf::from(store_root(&state)?);
+    if state.scanning.swap(true, Ordering::SeqCst) {
+        return Err(msg("A scan is running; tidy up when it has finished"));
+    }
+    let result = (|| {
+        let _one_at_a_time = state.filing.lock().unwrap();
+        let mut conn = catalog::open(&paths::catalog_file())?;
+        tidy::run(&mut conn, &root, &moves, |done, total, current| {
+            let _ = app.emit("tidy-progress", TidyProgress { done, total, current: current.to_string() });
+        })
+    })();
+    state.scanning.store(false, Ordering::SeqCst);
+    let _ = start_scan_inner(app.clone(), &state);
+    result
 }
 
 /// Writes the closing backup (docs/spec.md, "The catalog"). Quietly skipped when the share is down.

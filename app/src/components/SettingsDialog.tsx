@@ -53,7 +53,9 @@ export function SettingsDialog({ firstRun = false }: { firstRun?: boolean }) {
         }
       }
     }
-    await saveSettings(draft);
+    // Offer the tidy-up once the first scan is done.
+    if (firstRun) useApp.setState({ offerTidy: true });
+    if (!(await saveSettings(draft))) useApp.setState({ offerTidy: false });
     setSaving(false);
   };
 

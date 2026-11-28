@@ -1,5 +1,5 @@
 // What doesn't fit Library\Model: loose files in the root or a library, folders with no 3D files,
-// and grouping folders. The tidy-up (a later milestone) proposes where each one goes.
+// and grouping folders. "Tidy up…" opens the tidy-up's review (TidyView).
 
 import { useApp } from "../store";
 import { formatSize } from "../api";
@@ -7,14 +7,20 @@ import { Icon } from "./Icon";
 
 export function MisfitsView() {
   const misfits = useApp((s) => s.misfits);
-  const { select } = useApp.getState();
+  const { select, setView } = useApp.getState();
 
   return (
     <div className="misfits">
-      <p className="intro">
-        The store is laid out as <code>Library\Model\</code>. These don't fit that yet. The tidy-up will propose a place
-        for each; until then you can open the folders that are models and fix them by hand.
-      </p>
+      <div className="trash-head">
+        <p className="intro">
+          The store is laid out as <code>Library\Model\</code>. These don't fit that yet. The tidy-up proposes a place for each
+          model and loose file, and you review every move before anything changes. Folders with no 3D files are left for you to
+          sort out.
+        </p>
+        <button className="primary" onClick={() => setView({ kind: "tidy" })} data-action="tidy">
+          Tidy up…
+        </button>
+      </div>
       <table>
         <thead>
           <tr>

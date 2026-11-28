@@ -149,6 +149,27 @@ export type Orphan = {
 export type BackupInfo = { name: string; size: number; modified: number };
 export type IgnoredItem = { path: string; ignoredAt: number };
 
+/** One move the tidy-up proposes (docs/spec.md, "Tidying up the existing store"). */
+export type TidyMove = {
+  kind: "nested" | "loose" | "root" | "libraryModel";
+  /** Store-relative with "/": the folder that moves, or the folder loose files are in ("" = the store root). */
+  from: string;
+  files: string[];
+  library: string;
+  folder: string;
+  tags: string[];
+  renamed: boolean;
+};
+export type TidyResult = {
+  moved: number;
+  failed: { from: string; error: string }[];
+  renamed: { from: string; library: string; folder: string }[];
+  removedFolders: number;
+  log: string;
+  warnings: string[];
+};
+export type TidyProgress = { done: number; total: number; current: string };
+
 export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
@@ -200,6 +221,8 @@ export const api = {
   listBackups: (root: string | null = null) => invoke<BackupInfo[]>("list_backups", { root }),
   backupNow: () => invoke<string>("backup_now"),
   restoreBackup: (name: string, root: string | null = null) => invoke<void>("restore_backup", { root, name }),
+  planTidy: (includeHidden: boolean) => invoke<{ moves: TidyMove[] }>("plan_tidy", { includeHidden }),
+  runTidy: (moves: TidyMove[]) => invoke<TidyResult>("run_tidy", { moves }),
 };
 
 /** "catalog-20261128-143005Z.sqlite" → a local date and time, or the name if it doesn't parse. */

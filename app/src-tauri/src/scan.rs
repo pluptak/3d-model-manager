@@ -78,7 +78,7 @@ pub fn index_model(conn: &mut Connection, root: &Path, library_name: &str, folde
     let (model_id, _) = upsert_model(conn, library_id, folder, now_secs())?;
     let mut progress = Progress::default();
     let files = read_model_folder(conn, model_id, &root.join(library_name).join(folder), &mut progress, &mut |_: &Progress| {})?;
-    write_model(conn, model_id, &files)?;
+    write_model(conn, model_id, folder, &files)?;
     Ok(model_id)
 }
 
@@ -189,7 +189,7 @@ fn scan_inner(
                 new_models.push(model_id);
             }
             let files = read_model_folder(conn, model_id, &library_dir.join(&folder), &mut progress, on_progress)?;
-            write_model(conn, model_id, &files)?;
+            write_model(conn, model_id, &folder, &files)?;
             progress.models += 1;
             report.files += files.len() as u64;
             on_progress(&progress);
@@ -331,9 +331,11 @@ fn read_model_folder(
     Ok(files)
 }
 
-fn model_issue(files: &[DiskFile]) -> Option<&'static str> {
+/// What's wrong with a model folder, if anything. Files in inner folders (`files\`, `Supported\`, a
+/// same-named wrapper) count as directly inside, as they do for the tidy-up.
+fn model_issue(folder: &str, files: &[DiskFile]) -> Option<&'static str> {
     let any_3d = files.iter().any(|f| f.kind.is_3d());
-    let direct_3d = files.iter().any(|f| f.kind.is_3d() && !f.rel.contains('/'));
+    let direct_3d = files.iter().any(|f| f.kind.is_3d() && layout::counts_as_direct(folder, &f.rel));
     if !any_3d {
         Some("No 3D files in this folder")
     } else if !direct_3d {
@@ -343,9 +345,9 @@ fn model_issue(files: &[DiskFile]) -> Option<&'static str> {
     }
 }
 
-fn write_model(conn: &mut Connection, model_id: i64, files: &[DiskFile]) -> AppResult<()> {
+fn write_model(conn: &mut Connection, model_id: i64, folder: &str, files: &[DiskFile]) -> AppResult<()> {
     let tx = conn.transaction()?;
-    tx.execute("UPDATE models SET issue = ?2 WHERE id = ?1", params![model_id, model_issue(files)])?;
+    tx.execute("UPDATE models SET issue = ?2 WHERE id = ?1", params![model_id, model_issue(folder, files)])?;
     tx.execute("DELETE FROM files WHERE model_id = ?1", [model_id])?;
     {
         let mut stmt = tx.prepare(
@@ -382,6 +384,8 @@ mod tests {
         write(r, "Tools/Photos only/ref.jpg", "jpg");
         write(r, "Tools/Clip/clip.stl", "solid f");
         write(r, "Tools/Clip/desktop.ini", "x");
+        write(r, "Tools/Lamp/files/lamp.stl", "solid l"); // a download's files folder: fits
+        write(r, "Tools/Lamp/images/lamp.jpg", "jpg");
         write(r, "_Hidden/Secret/secret.stl", "solid g");
         write(r, "_Trash/Old/old.stl", "solid h");
         write(r, "stray.stl", "solid i");
@@ -404,8 +408,8 @@ mod tests {
         let report = scan(&mut conn, store.path(), |_| {}).unwrap();
 
         assert_eq!(report.libraries, 3); // Miniatures, Tools, _Hidden (not _Trash)
-        assert_eq!(names(&conn, false), vec!["Tools/Clip", "Miniatures/DnD", "Miniatures/Goblin", "Tools/Photos only"]);
-        assert_eq!(names(&conn, true).len(), 5);
+        assert_eq!(names(&conn, false), vec!["Tools/Clip", "Miniatures/DnD", "Miniatures/Goblin", "Tools/Lamp", "Tools/Photos only"]);
+        assert_eq!(names(&conn, true).len(), 6);
 
         let libs = catalog::list_libraries(&conn, false).unwrap();
         assert_eq!(libs.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), vec!["Miniatures", "Tools"]);
@@ -424,6 +428,7 @@ mod tests {
         assert!(paths.contains(&"Miniatures/loose.stl"));
         assert!(paths.contains(&"Miniatures/DnD")); // grouping folder
         assert!(paths.contains(&"Tools/Photos only")); // no 3D files
+        assert!(!paths.contains(&"Tools/Lamp"), "a files folder is an inner folder");
         assert!(!paths.contains(&"notes.txt"));
         assert!(!paths.iter().any(|p| p.starts_with("_Hidden")));
 
@@ -481,7 +486,7 @@ mod tests {
         let by_file = catalog::list_models(&conn, &ModelQuery { search: Some("goblin_sup".into()), ..Default::default() }).unwrap();
         assert_eq!(by_file.len(), 1);
         let images = catalog::list_models(&conn, &ModelQuery { kind: Some("image".into()), ..Default::default() }).unwrap();
-        assert_eq!(images.len(), 2); // Goblin, Photos only
+        assert_eq!(images.len(), 3); // Goblin, Photos only, Lamp
         let hidden_search =
             catalog::list_models(&conn, &ModelQuery { search: Some("secret".into()), ..Default::default() }).unwrap();
         assert!(hidden_search.is_empty());

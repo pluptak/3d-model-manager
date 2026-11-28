@@ -21,6 +21,7 @@ mod preview;
 mod recycle;
 mod scan;
 mod settings;
+mod tidy;
 mod watch;
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -162,6 +163,8 @@ fn main() {
             commands::list_backups,
             commands::backup_now,
             commands::restore_backup,
+            commands::plan_tidy,
+            commands::run_tidy,
         ])
         .build(tauri::generate_context!())
         .expect("error while building the app");

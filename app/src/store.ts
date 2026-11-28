@@ -36,7 +36,8 @@ export type View =
   | { kind: "library"; id: number }
   | { kind: "misfits" }
   | { kind: "trash" }
-  | { kind: "orphans" };
+  | { kind: "orphans" }
+  | { kind: "tidy" };
 
 /** "Reattach to…": pick a model in the store. */
 type PickerState = { title: string; resolve: (modelId: number | null) => void };
@@ -103,6 +104,8 @@ type AppState = {
   dialog: DialogState | null;
   menu: MenuState | null;
   picker: PickerState | null;
+  /** Set by first-run setup: offer the tidy-up after the first scan if the store doesn't fit. */
+  offerTidy: boolean;
 
   boot: () => Promise<void>;
   refresh: () => Promise<void>;
@@ -194,6 +197,23 @@ async function loadView(get: Get, set: Set) {
   }
 }
 
+/** First run on a store that doesn't fit Library\Model (docs/spec.md, "Tidying up the existing store"). */
+async function offerTidyUp(get: Get) {
+  try {
+    const { moves } = await api.planTidy(false);
+    if (!moves.length) return;
+    const yes = await get().ask({
+      title: "Tidy up the store?",
+      body: `${moves.length === 1 ? "One folder or file doesn't" : `${moves.length} folders and files don't`} fit the Library\\Model layout yet. The tidy-up proposes where each should go, and you review every move before anything changes.`,
+      confirmLabel: "Review the tidy-up",
+      cancelLabel: "Not now",
+    });
+    if (yes) get().setView({ kind: "tidy" });
+  } catch (err) {
+    get().toast(errorText(err), "error");
+  }
+}
+
 /** Asks about each clash in turn; "apply to the rest" answers the remaining ones the same way. */
 async function askClashes(clashes: PlanItem[], set: Set): Promise<Map<string, ClashChoice | null>> {
   const answers = new Map<string, ClashChoice | null>();
@@ -246,6 +266,7 @@ export const useApp = create<AppState>((set, get) => ({
   dialog: null,
   menu: null,
   picker: null,
+  offerTidy: false,
 
   boot: async () => {
     const settings = await api.getSettings();
@@ -266,6 +287,10 @@ export const useApp = create<AppState>((set, get) => ({
       const error = e.payload.error ?? "The scan failed";
       if (!e.payload.ok && !error.startsWith("Store unavailable")) get().toast(error, "error");
       void get().refresh();
+      if (e.payload.ok && get().offerTidy) {
+        set({ offerTidy: false });
+        void offerTidyUp(get);
+      }
     });
     // While the store is unreachable, check every 15 s and pick up where we left off when it's back.
     setInterval(() => {
