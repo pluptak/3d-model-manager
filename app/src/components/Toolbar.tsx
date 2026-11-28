@@ -57,57 +57,59 @@ export function Toolbar() {
 
   return (
     <header className="toolbar">
-      <div className="toolbar-title">
-        <h1>{title}</h1>
-        {browsing && <span className="subtle">{models.length} models</span>}
+      <div className="toolbar-row">
+        <div className="toolbar-title">
+          <h1>{title}</h1>
+          {browsing && <span className="subtle">{models.length} models</span>}
+        </div>
+
+        {browsing && (
+          <>
+            <label className="search">
+              <Icon name="search" />
+              <input
+                ref={searchRef}
+                type="search"
+                placeholder="Search names, files, tags, notes"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(e) => e.key === "Escape" && setSearch("")}
+                aria-label="Search models"
+              />
+            </label>
+            <select value={kind ?? ""} onChange={(e) => setKind(e.target.value || null)} aria-label="File type">
+              {KINDS.map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            {tag && (
+              <button className="chip active" onClick={() => setTag(null)} title="Clear tag filter">
+                <Icon name="tag" size={13} />
+                {tag}
+                <Icon name="x" size={13} />
+              </button>
+            )}
+          </>
+        )}
+
+        <div className="toolbar-spacer" />
+
+        <button
+          className={`icon-button ${showHidden ? "on" : ""}`}
+          onClick={() => setShowHidden(!showHidden)}
+          aria-pressed={showHidden}
+          title={showHidden ? "Hide the hidden library" : "Show the hidden library"}
+        >
+          <Icon name={showHidden ? "eye" : "eyeOff"} />
+          <span>{showHidden ? "Showing hidden" : "Show hidden"}</span>
+        </button>
+        <button className="icon-button" onClick={() => void rescan()} disabled={!!scan} title="Rescan the store">
+          <Icon name="refresh" className={scan ? "spin" : ""} />
+          <span>{scan ? "Scanning" : "Rescan"}</span>
+        </button>
       </div>
-
-      {browsing && (
-        <>
-          <label className="search">
-            <Icon name="search" />
-            <input
-              ref={searchRef}
-              type="search"
-              placeholder="Search names, files, tags, notes"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={(e) => e.key === "Escape" && setSearch("")}
-              aria-label="Search models"
-            />
-          </label>
-          <select value={kind ?? ""} onChange={(e) => setKind(e.target.value || null)} aria-label="File type">
-            {KINDS.map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-          {tag && (
-            <button className="chip active" onClick={() => setTag(null)} title="Clear tag filter">
-              <Icon name="tag" size={13} />
-              {tag}
-              <Icon name="x" size={13} />
-            </button>
-          )}
-        </>
-      )}
-
-      <div className="toolbar-spacer" />
-
-      <button
-        className={`icon-button ${showHidden ? "on" : ""}`}
-        onClick={() => setShowHidden(!showHidden)}
-        aria-pressed={showHidden}
-        title={showHidden ? "Hide the hidden library" : "Show the hidden library"}
-      >
-        <Icon name={showHidden ? "eye" : "eyeOff"} />
-        <span>{showHidden ? "Showing hidden" : "Show hidden"}</span>
-      </button>
-      <button className="icon-button" onClick={() => void rescan()} disabled={!!scan} title="Rescan the store">
-        <Icon name="refresh" className={scan ? "spin" : ""} />
-        <span>{scan ? "Scanning" : "Rescan"}</span>
-      </button>
     </header>
   );
 }

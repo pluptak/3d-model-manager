@@ -8,7 +8,9 @@ The store stays a plain folder tree, `Library\Model\`, that still makes sense in
 the rest live in a local catalog, which is backed up to the store.
 
 Built with Tauri 2, React, TypeScript and three.js, with a Rust backend and SQLite. It's made for one person
-on one PC. It runs on Windows only and is built from source: there is no installer yet.
+on one PC, and runs on Windows only. See [Installing](#installing).
+
+![The main window: libraries and tags on the left, model thumbnails in the middle, the inbox below](docs/screenshots/main.png)
 
 ## What it does
 
@@ -37,6 +39,10 @@ on one PC. It runs on Windows only and is built from source: there is no install
   of their own. You review every move, untick what you disagree with, and run the rest. Every move is
   logged to `_Backup`.
 
+![A model open in the side panel: its three parts in the 3D viewer, each with its size, and its tags](docs/screenshots/viewer.png)
+
+![The tidy-up's review: each proposed move from its old place into a library, with the tags it gets](docs/screenshots/tidy-up.png)
+
 ### File types
 
 | | |
@@ -62,7 +68,23 @@ Anything else in a model folder (photos, PDFs, readmes) belongs to that model, a
 
 The app never writes extra files into model folders. All metadata lives in the catalog.
 
-## Building and running
+## Installing
+
+Download the `x64-setup.exe` from the latest [release](https://github.com/pluptak/3d-model-manager/releases)
+and run it. It installs for your user only, with no admin rights needed, and adds a Start menu entry and an
+uninstaller. It needs the WebView2 runtime: Windows 11 has it, and the installer fetches it if it's missing.
+
+The installer isn't code-signed, so Windows may say it protected your PC. Choose **More info**, then
+**Run anyway**.
+
+On first launch the app asks for the store folder, usually a share such as `\\server\3d`, and suggests
+Downloads as an inbox. If the store already has catalog backups, it offers to restore the newest. If the
+store doesn't fit the layout yet, it offers the tidy-up.
+
+The catalog and settings live in `%APPDATA%\3d-model-manager`, and the thumbnail cache in
+`%LOCALAPPDATA%\3d-model-manager`.
+
+## Building from source
 
 You need:
 
@@ -70,20 +92,15 @@ You need:
 - [Node.js](https://nodejs.org) 22.12 or later
 - [Rust](https://rustup.rs) and the Microsoft C++ build tools ("Desktop development with C++")
 
-Build the app, then run it:
+Build it:
 
 ```powershell
 npm --prefix app install
 npm --prefix app run tauri build
-.\app\src-tauri\target\release\model-manager.exe
 ```
 
-On first launch it asks for the store folder, usually a share such as `\\server\3d`, and suggests Downloads
-as an inbox. If the store already has catalog backups, it offers to restore the newest. If the store doesn't
-fit the layout yet, it offers the tidy-up.
-
-The catalog and settings live in `%APPDATA%\3d-model-manager`, and the thumbnail cache in
-`%LOCALAPPDATA%\3d-model-manager`.
+That makes both the app, `app\src-tauri\target\release\model-manager.exe`, which runs as it is, and the
+installer in `app\src-tauri\target\release\bundle\nsis\`.
 
 ## Development
 
@@ -97,6 +114,14 @@ npm --prefix app run ui-check -- <folder>   # drive the running app end to end a
 npm --prefix app run typecheck
 cargo test --manifest-path app/src-tauri/Cargo.toml
 ```
+
+The README's screenshots come from a demo store with nicer models; `app/scripts/readme-shots.mjs` says how to
+retake them.
+
+**Releases.** Set the new version in `app/src-tauri/tauri.conf.json`, `app/package.json` and
+`app/src-tauri/Cargo.toml`, merge, then push a matching tag (`git tag v0.2.0`, `git push origin v0.2.0`). The
+Release workflow builds the installer and attaches it to a draft release on GitHub, ready to publish. Every
+pull request also builds the installer, and keeps it as an artifact of the CI run.
 
 [`docs/spec.md`](docs/spec.md) is the design, and decides how the app should behave.
 [`CLAUDE.md`](CLAUDE.md) holds the rules that span several files.

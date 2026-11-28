@@ -456,6 +456,9 @@ The "Doesn't fit the layout" list counts them the same way. Inner folders only d
 - **Backend (Rust):** file operations; watching (`notify`); SQLite (`rusqlite`); reading and extracting zips,
   which also reads `.f3d` previews (`zip`); hashing (`blake3`); the Recycle Bin (`trash`); reading
   `Zone.Identifier` streams; dragging files out (`tauri-plugin-drag`).
+- **Installing:** a per-user NSIS installer (no admin rights), which fetches WebView2 if it's missing. It
+  isn't code-signed. GitHub Actions builds it on every pull request, and attaches it to a draft release when
+  a `v<version>` tag is pushed.
 
 ### Drag and drop
 

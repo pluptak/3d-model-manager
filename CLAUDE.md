@@ -36,7 +36,13 @@ node app/scripts/ui-first-run.mjs <shots-dir> --expect-restore  # after ui-check
                                                # app/dev-data/appdata, relaunch; setup offers the backup
 npm --prefix app run typecheck
 cargo test --manifest-path app/src-tauri/Cargo.toml
+npm --prefix app run tauri build               # the app and its installer (target/release/bundle/nsis)
+npm --prefix app run demo-store -- --drive Z:  # the README screenshots' store; see scripts/readme-shots.mjs
 ```
+
+CI (`.github/workflows/ci.yml`, every PR and push to main) builds the frontend, runs `cargo test` and builds
+the installer. A `v<version>` tag matching `tauri.conf.json` runs `release.yml`: a draft GitHub release
+with the installer. The version lives in `tauri.conf.json`, `package.json` and `Cargo.toml`; keep them equal.
 
 ## Never touch the real store or catalog in development
 
