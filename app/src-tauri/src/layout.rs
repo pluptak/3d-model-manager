@@ -3,6 +3,9 @@
 // tidy-up agree.
 
 use serde::Serialize;
+use std::fs;
+use std::io;
+use std::path::Path;
 
 pub const HIDDEN_LIBRARY: &str = "_Hidden";
 pub const UNSORTED_LIBRARY: &str = "Unsorted";
@@ -100,6 +103,44 @@ pub fn counts_as_direct(model: &str, rel: &str) -> bool {
         parent = dir;
     }
     true
+}
+
+/// True when the folder holds nothing but Windows clutter and folders that are empty the same way.
+pub fn is_empty_tree(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else { return false };
+    for entry in entries {
+        let Ok(entry) = entry else { return false };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        match entry.file_type() {
+            Ok(ft) if ft.is_dir() => {
+                if !is_empty_tree(&entry.path()) {
+                    return false;
+                }
+            }
+            Ok(ft) if ft.is_file() && is_ignored_file(&name) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Removes an empty tree bottom-up. Only clutter files are deleted, and folders go with
+/// remove_dir, which refuses one that isn't empty. Returns how many folders went.
+pub fn remove_empty_tree(dir: &Path) -> io::Result<usize> {
+    let mut removed = 0;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let ft = entry.file_type()?;
+        if ft.is_dir() {
+            removed += remove_empty_tree(&entry.path())?;
+        } else if ft.is_file() && is_ignored_file(&entry.file_name().to_string_lossy()) {
+            fs::remove_file(entry.path())?;
+        } else {
+            return Err(io::Error::other("not empty"));
+        }
+    }
+    fs::remove_dir(dir)?;
+    Ok(removed + 1)
 }
 
 #[cfg(test)]

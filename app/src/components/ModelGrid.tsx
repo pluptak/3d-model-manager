@@ -22,10 +22,15 @@ export function ModelGrid() {
   const dropHover = useApp((s) => s.dropHover);
   const { select } = useApp.getState();
 
+  // In a library, the whole area takes drops: inbox items and Explorer files dropped between the
+  // tiles file into the library, as on its sidebar entry; a tile still takes drops of its own.
+  const libraryDrop = view.kind === "library" ? `library:${view.id}` : undefined;
+  const dropArea = libraryDrop && dropHover === libraryDrop ? "drop-area" : "";
+
   if (models.length === 0) {
     const filtered = search.trim() || tag || kind;
     return (
-      <div className="empty">
+      <div className={`empty ${dropArea}`} data-drop={libraryDrop}>
         <Icon name={filtered ? "search" : "cube"} size={32} />
         <p>
           {scan
@@ -33,7 +38,7 @@ export function ModelGrid() {
             : filtered
               ? "No models match these filters."
               : view.kind === "library"
-                ? "This library is empty. Drag inbox items onto it in the sidebar to file them here."
+                ? "This library is empty. Drag inbox items or files from Explorer here to file them."
                 : "No models in the store yet."}
         </p>
       </div>
@@ -41,7 +46,7 @@ export function ModelGrid() {
   }
 
   return (
-    <div className="grid" role="list">
+    <div className={`grid ${dropArea}`} role="list" data-drop={libraryDrop}>
       {models.map((m) => (
         <Tile
           key={m.id}

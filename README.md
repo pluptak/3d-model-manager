@@ -15,10 +15,11 @@ on one PC, and runs on Windows only. See [Installing](#installing).
 ## What it does
 
 - **Inbox.** Watches folders such as Downloads and lists new 3D files, folders and zips (read from inside
-  the zip, never extracted just to list them). Partial downloads wait until they're done. Ignore or Recycle
-  what you don't want.
-- **Filing in one drag.** Drop an inbox item, or files from Explorer, on a library to make a new model, or on
-  a model to add to it. Zips are extracted, a name clash asks what to do, and every copy is checked by hash
+  the zip, never extracted just to list them). Partial downloads wait until they're done. A download that
+  holds several models opens into its folders and files, and each can be filed on its own. Ignore or
+  Recycle what you don't want.
+- **Filing in one drag.** Drop an inbox item, or files from Explorer, on a library (in the sidebar, or the
+  open library's grid) to make a new model, or on a model to add to it. Zips are extracted, a name clash asks what to do, and every copy is checked by hash
   before the original is removed.
 - **Libraries and a hidden library.** Libraries are the top-level folders. The hidden library (`_Hidden`)
   stays out of sight until "Show hidden" is on. It keeps models out of the way; it doesn't protect them.

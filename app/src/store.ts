@@ -30,6 +30,7 @@ import {
   type Orphan,
   libraryLabel,
 } from "./api";
+import { overlaps, selectablePaths } from "./inboxParts";
 
 export type View =
   | { kind: "all" }
@@ -147,7 +148,8 @@ type AppState = {
 
   loadInbox: () => Promise<void>;
   toggleInbox: () => void;
-  selectInboxItem: (path: string, mode: "single" | "toggle" | "range") => void;
+  /** Selects an item, or a part of a folder item. `order` is the row's siblings, for Shift+click. */
+  selectInboxItem: (path: string, mode: "single" | "toggle" | "range", order?: string[]) => void;
   fileTo: (paths: string[], target: Target) => Promise<void>;
   recycle: (paths: string[]) => Promise<void>;
   ignore: (paths: string[]) => Promise<void>;
@@ -696,7 +698,7 @@ export const useApp = create<AppState>((set, get) => ({
   loadInbox: async () => {
     try {
       const listing = await api.listInbox();
-      const present = new Set(listing.groups.flatMap((g) => g.items.map((i) => i.path)));
+      const present = selectablePaths(listing.groups.flatMap((g) => g.items));
       set({
         inbox: listing.groups,
         inboxPending: listing.pending,
@@ -712,16 +714,18 @@ export const useApp = create<AppState>((set, get) => ({
 
   toggleInbox: () => set({ inboxOpen: !get().inboxOpen }),
 
-  selectInboxItem: (path, mode) => {
+  selectInboxItem: (path, mode, order) => {
     const { inboxSelection, inbox } = get();
-    if (mode === "toggle") {
-      set({ inboxSelection: inboxSelection.includes(path) ? inboxSelection.filter((p) => p !== path) : [...inboxSelection, path] });
+    // A part and the item or folder it's in are never selected together: filing one takes the other.
+    const add = (sel: string[], p: string) => [...sel.filter((s) => !overlaps(s, p)), p];
+    const list = order ?? inbox.flatMap((g) => g.items.map((i) => i.path));
+    const a = list.indexOf(inboxSelection[inboxSelection.length - 1]);
+    const b = list.indexOf(path);
+    if (mode === "toggle" || (mode === "range" && inboxSelection.length && (a < 0 || b < 0))) {
+      set({ inboxSelection: inboxSelection.includes(path) ? inboxSelection.filter((p) => p !== path) : add(inboxSelection, path) });
     } else if (mode === "range" && inboxSelection.length) {
-      const order = inbox.flatMap((g) => g.items.map((i) => i.path));
-      const a = order.indexOf(inboxSelection[inboxSelection.length - 1]);
-      const b = order.indexOf(path);
       const [from, to] = a < b ? [a, b] : [b, a];
-      set({ inboxSelection: Array.from(new Set([...inboxSelection, ...order.slice(from, to + 1)])) });
+      set({ inboxSelection: list.slice(from, to + 1).reduce(add, inboxSelection) });
     } else {
       set({ inboxSelection: [path] });
     }

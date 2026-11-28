@@ -1,8 +1,8 @@
 // Drag and drop (docs/spec.md, "Drag and drop"; proven in spikes/drag-drop).
 //
 // - Inside the app: pointer events with pointer capture, never HTML5 drag and drop, which Tauri's
-//   native file drop breaks on Windows. Inbox items drop on libraries and model tiles (filing);
-//   model tiles drop on libraries (moving).
+//   native file drop breaks on Windows. Inbox items and their parts drop on libraries, the open
+//   library's grid and model tiles (filing); model tiles drop on libraries (moving).
 // - Out of the app: a drag that leaves the window is handed to Windows (tauri-plugin-drag), with
 //   the button still held, so it carries on into Explorer or the slicer. Always a copy.
 // - From Explorer: Tauri's native drop. Its positions are physical pixels relative to the webview,

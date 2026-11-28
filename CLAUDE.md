@@ -76,6 +76,10 @@ user concrete steps.
   `elementFromPoint` after dividing by `devicePixelRatio`; drags inside the app use pointer events, never
   HTML5 drag and drop (broken with the native drop on); drag-out via `tauri-plugin-drag`. Ignore native
   drop events while the app's own drag-out is in progress, and never file a file that is already in the store.
+- **Inbox parts** (a folder or file inside a folder item, `inboxParts.ts`) are paths the window builds.
+  The backend accepts a path from the window only through `inbox::containing_inbox` (inside an inbox
+  folder, no `..`): `inside_inbox` for recycling and previews, `inbox_item` (direct children) for Ignore.
+  Filing or recycling a part prunes the folders it emptied (`inbox::prune_emptied`), never the inbox folder.
 - **Moves from outside the store** copy, verify by hash, then delete the source; **moves inside the store**
   are renames. Filing writes only new files (`create_new`) and rolls back exactly what it created on any
   failure (`filing.rs`; its tests hold this).

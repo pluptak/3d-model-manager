@@ -88,10 +88,14 @@ export async function connect(port = 9223, urlPart = "localhost:1430") {
         return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
       })()`);
     },
-    /** A real pointer drag (press, move in steps, release) from one element to another. */
-    async drag(fromSelector, toSelector) {
+    /**
+     * A real pointer drag (press, move in steps, release) from an element to another element or to
+     * a point { x, y }. Returns what `probe` says just before the release: by default, the drop
+     * target that lights up.
+     */
+    async drag(fromSelector, toSelector, probe = `document.querySelector('.drop-hover')?.dataset.drop ?? null`) {
       const from = await this.center(fromSelector);
-      const to = await this.center(toSelector);
+      const to = typeof toSelector === "string" ? await this.center(toSelector) : toSelector;
       if (!from || !to) throw new Error(`drag: missing ${!from ? fromSelector : toSelector}`);
       await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: from.x, y: from.y });
       await send("Input.dispatchMouseEvent", { type: "mousePressed", x: from.x, y: from.y, button: "left", buttons: 1, clickCount: 1 });
@@ -102,7 +106,7 @@ export async function connect(port = 9223, urlPart = "localhost:1430") {
         await sleep(20);
       }
       await sleep(80);
-      const hover = await evaluate(`document.querySelector('.drop-hover')?.dataset.drop ?? null`);
+      const hover = await evaluate(probe);
       await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: to.x, y: to.y, button: "left", buttons: 0, clickCount: 1 });
       await sleep(300);
       return hover;

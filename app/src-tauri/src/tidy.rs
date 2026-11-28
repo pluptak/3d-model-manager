@@ -494,54 +494,16 @@ fn move_files(src: &Path, files: &[String], dest: &Path) -> AppResult<()> {
     Ok(())
 }
 
-/// True when the folder holds nothing but Windows clutter and folders that are empty the same way.
-fn is_empty_tree(dir: &Path) -> bool {
-    let Ok(entries) = fs::read_dir(dir) else { return false };
-    for entry in entries {
-        let Ok(entry) = entry else { return false };
-        let name = entry.file_name().to_string_lossy().into_owned();
-        match entry.file_type() {
-            Ok(ft) if ft.is_dir() => {
-                if !is_empty_tree(&entry.path()) {
-                    return false;
-                }
-            }
-            Ok(ft) if ft.is_file() && layout::is_ignored_file(&name) => {}
-            _ => return false,
-        }
-    }
-    true
-}
-
-/// Removes an empty tree bottom-up. Only clutter files are deleted, and folders go with
-/// remove_dir, which refuses one that isn't empty. Returns how many folders went.
-fn remove_empty_tree(dir: &Path) -> io::Result<usize> {
-    let mut removed = 0;
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let ft = entry.file_type()?;
-        if ft.is_dir() {
-            removed += remove_empty_tree(&entry.path())?;
-        } else if ft.is_file() && layout::is_ignored_file(&entry.file_name().to_string_lossy()) {
-            fs::remove_file(entry.path())?;
-        } else {
-            return Err(io::Error::other("not empty"));
-        }
-    }
-    fs::remove_dir(dir)?;
-    Ok(removed + 1)
-}
-
 /// After a model moved out of `start`, removes the folders it left empty, up to (not including)
 /// `stop`, the library. Returns the store-relative paths removed.
 fn prune_empty(root: &Path, start: &Path, stop: &Path, result: &mut TidyResult) -> Vec<String> {
     let mut removed = Vec::new();
     let mut dir = start.to_path_buf();
     while dir != stop && dir.starts_with(stop) {
-        if !is_empty_tree(&dir) {
+        if !layout::is_empty_tree(&dir) {
             break;
         }
-        match remove_empty_tree(&dir) {
+        match layout::remove_empty_tree(&dir) {
             Ok(n) => {
                 result.removed_folders += n;
                 removed.push(dir.strip_prefix(root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default());

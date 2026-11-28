@@ -1,9 +1,12 @@
-// The inbox tray, docked under the grid so items can be dropped on libraries in the sidebar and on
-// model tiles above it (docs/spec.md, "Inboxes" and "Filing").
+// The inbox tray, docked under the grid so items can be dropped on libraries in the sidebar, on the
+// open library's grid and on model tiles (docs/spec.md, "Inboxes" and "Filing"). An opened folder
+// item lists its parts, which are selected and dragged like items, so one download holding several
+// models can be filed as several models (inboxParts.ts).
 
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "../store";
 import { formatSize, timeAgo, type InboxItem } from "../api";
+import { partPath, partsOf, summarize, type Part } from "../inboxParts";
 import { consumeDragClick, startItemDrag } from "../drag";
 import { observeVisible, useThumb } from "../preview/thumbs";
 import { Icon } from "./Icon";
@@ -20,6 +23,9 @@ export function InboxTray() {
 
   const count = groups.reduce((n, g) => n + g.items.length, 0);
   const multiGroup = groups.length > 1;
+  // Only whole items can be ignored; parts can be filed and recycled.
+  const items = new Set(groups.flatMap((g) => g.items.map((i) => i.path)));
+  const partsSelected = selection.some((p) => !items.has(p));
 
   return (
     <section className="tray" aria-label="Inbox">
@@ -44,7 +50,12 @@ export function InboxTray() {
               <Icon name="trash" />
               Recycle
             </button>
-            <button className="ghost-button" onClick={() => void ignore(selection)} title="Hide from the inbox; stays on disk">
+            <button
+              className="ghost-button"
+              onClick={() => void ignore(selection)}
+              disabled={partsSelected}
+              title={partsSelected ? "Only whole inbox items can be ignored" : "Hide from the inbox; stays on disk"}
+            >
               <Icon name="eyeOff" />
               Ignore
             </button>
@@ -93,7 +104,7 @@ function Row({ item }: { item: InboxItem }) {
   const { selectInboxItem, recycle, ignore } = useApp.getState();
   const [open, setOpen] = useState(false);
   const selected = selection.includes(item.path);
-  const counts = summarize(item);
+  const counts = summarize(item.files);
   const ref = useRef<HTMLLIElement>(null);
   const [visible, setVisible] = useState(false);
   useEffect(() => (ref.current ? observeVisible(ref.current, () => setVisible(true)) : undefined), []);
@@ -115,9 +126,13 @@ function Row({ item }: { item: InboxItem }) {
       }}
     >
       <div className="inbox-line">
-        <button className="icon-only small" onClick={() => setOpen(!open)} aria-label={open ? "Hide contents" : "Show contents"} aria-expanded={open}>
-          <Icon name={open ? "chevronDown" : "chevronRight"} size={14} />
-        </button>
+        {item.kind === "file" ? (
+          <span className="chevron-space" />
+        ) : (
+          <button className="icon-only small" onClick={() => setOpen(!open)} aria-label={open ? "Hide contents" : "Show contents"} aria-expanded={open}>
+            <Icon name={open ? "chevronDown" : "chevronRight"} size={14} />
+          </button>
+        )}
         {thumb ? (
           <img className="inbox-thumb" src={thumb} alt="" draggable={false} />
         ) : (
@@ -145,25 +160,86 @@ function Row({ item }: { item: InboxItem }) {
           <Icon name="alert" size={13} /> {error}
         </div>
       )}
-      {open && (
-        <ul className="inbox-files">
-          {item.files.map((f) => (
-            <li key={f.relPath}>
-              <span>{f.relPath}</span>
-              <span className="subtle">{formatSize(f.size)}</span>
-            </li>
-          ))}
-        </ul>
+      {open && item.kind !== "file" && (
+        // The parts take their own clicks and drags; the item's row mustn't see them.
+        <div className="inbox-parts-wrap" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+          <p className="parts-hint">
+            {item.kind === "folder"
+              ? "Drag a folder or file on its own to make it a model. Ctrl+click or Shift+click picks several."
+              : "Extract the zip in Explorer to file its parts separately."}
+          </p>
+          <Parts item={item} parts={partsOf(item)} />
+        </div>
       )}
     </li>
   );
 }
 
-function summarize(item: InboxItem): string {
-  const byExt = new Map<string, number>();
-  for (const f of item.files) {
-    const ext = f.relPath.split(".").pop()?.toUpperCase() ?? "";
-    byExt.set(ext, (byExt.get(ext) ?? 0) + 1);
-  }
-  return [...byExt].map(([ext, n]) => `${n} ${ext}`).join(", ");
+function Parts({ item, parts }: { item: InboxItem; parts: Part[] }) {
+  const order = parts.map((p) => partPath(item, p.rel));
+  return (
+    <ul className="inbox-parts">
+      {parts.map((p) => (
+        <PartRow key={p.rel} item={item} part={p} order={order} />
+      ))}
+    </ul>
+  );
+}
+
+function PartRow({ item, part, order }: { item: InboxItem; part: Part; order: string[] }) {
+  const selection = useApp((s) => s.inboxSelection);
+  const error = useApp((s) => s.itemErrors[partPath(item, part.rel)]);
+  const { selectInboxItem } = useApp.getState();
+  const [open, setOpen] = useState(false);
+  const path = partPath(item, part.rel);
+  const selected = selection.includes(path);
+  // A zip's parts aren't paths on disk: listed, never filed on their own.
+  const fileable = item.kind === "folder";
+  const size = part.files.reduce((n, f) => n + f.size, 0);
+  const ref = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => (ref.current && fileable ? observeVisible(ref.current, () => setVisible(true)) : undefined), [fileable]);
+  const thumb = useThumb(fileable ? { kind: "inbox", path, key: `inbox|${path}|${size}|${item.modified}` } : null, visible);
+
+  return (
+    <li className={`inbox-part ${selected ? "selected" : ""}`} data-inbox-part={part.rel}>
+      <div
+        ref={ref}
+        className={`part-line ${fileable ? "" : "static"}`}
+        onPointerDown={(e) => {
+          if (!fileable || (e.target as HTMLElement).closest("button")) return;
+          startItemDrag(e, selected ? selection : [path], part.name);
+        }}
+        onClick={(e) => {
+          if (!fileable || consumeDragClick() || (e.target as HTMLElement).closest("button")) return;
+          selectInboxItem(path, e.shiftKey ? "range" : e.ctrlKey || e.metaKey ? "toggle" : "single", order);
+        }}
+      >
+        {part.dir ? (
+          <button className="icon-only small" onClick={() => setOpen(!open)} aria-label={open ? `Hide ${part.name}` : `Show ${part.name}`} aria-expanded={open}>
+            <Icon name={open ? "chevronDown" : "chevronRight"} size={14} />
+          </button>
+        ) : (
+          <span className="chevron-space" />
+        )}
+        {thumb ? (
+          <img className="part-thumb" src={thumb} alt="" draggable={false} />
+        ) : (
+          <span className={`kind-icon small ${part.dir ? "folder" : ""}`}>
+            <Icon name={part.dir ? "folder" : "cube"} size={13} />
+          </span>
+        )}
+        <span className="part-name" title={fileable ? path : part.rel}>
+          {part.name}
+        </span>
+        <span className="inbox-meta">{part.dir ? summarize(part.files) : formatSize(size)}</span>
+      </div>
+      {error && (
+        <div className="inbox-error part-error">
+          <Icon name="alert" size={13} /> {error}
+        </div>
+      )}
+      {open && part.dir && <Parts item={item} parts={part.children} />}
+    </li>
+  );
 }
