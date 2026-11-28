@@ -137,6 +137,7 @@ export type FilingProgress = { done: number; total: number; current: string };
 export type MoveOutcome = { clash: boolean; libraryName: string; folder: string };
 /** What a model's source page says about it (source.rs). */
 export type SourceDetails = { site: string; title: string | null; designer: string | null; tags: string[]; description: string | null };
+export type SplitOutcome = MergeOutcome & { modelId: number };
 export type MergeOutcome = { libraryName: string; folder: string; moved: number; duplicates: number; renamed: string[]; warning: string | null };
 export type TrashItem = { modelId: number; folder: string; libraryName: string; hidden: boolean; trashedAt: number };
 export type Orphan = {
@@ -213,14 +214,16 @@ export const api = {
   moveModel: (id: number, libraryId: number, suffix: boolean) => invoke<MoveOutcome>("move_model", { id, libraryId, suffix }),
   fetchSource: (url: string) => invoke<SourceDetails>("fetch_source", { url }),
   mergeModels: (from: number, into: number) => invoke<MergeOutcome>("merge_models", { from, into }),
+  /** `to` is a drop target key: "library:<id>" or "model:<id>". */
+  splitFiles: (from: number, rels: string[], to: string) => invoke<SplitOutcome>("split_files", { from, rels, to }),
   hideModel: (id: number) => invoke<MoveOutcome>("hide_model", { id }),
   trashModel: (id: number) => invoke<void>("trash_model", { id }),
   listTrash: (includeHidden: boolean) => invoke<TrashItem[]>("list_trash", { includeHidden }),
   restoreModel: (id: number, suffix: boolean) => invoke<MoveOutcome>("restore_model", { id, suffix }),
   emptyTrash: (includeHidden: boolean) => invoke<number>("empty_trash", { includeHidden }),
   openInSlicer: (modelId: number, rels: string[]) => invoke<void>("open_in_slicer", { modelId, rels }),
-  modelFilePaths: (modelId: number, rels: string[]) => invoke<string[]>("model_file_paths", { modelId, rels }),
-  dragIcon: () => invoke<string>("drag_icon"),
+  /** Drags a model's files (or its default set) out of the window; resolves when the drag ends, true when dropped. */
+  dragOut: (modelId: number, rels: string[]) => invoke<boolean>("drag_out", { modelId, rels }),
   listOrphans: (includeHidden: boolean) => invoke<Orphan[]>("list_orphans", { includeHidden }),
   reattachOrphan: (orphanId: number, targetId: number) => invoke<void>("reattach_orphan", { orphanId, targetId }),
   dropOrphan: (orphanId: number) => invoke<void>("drop_orphan", { orphanId }),

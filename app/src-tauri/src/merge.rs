@@ -1,4 +1,6 @@
 // Merging one model into another (docs/spec.md, "Merging models"): a model tile dropped on another.
+// And its reverse, splitting (docs/spec.md, "Splitting a model"): some of a model's files dragged
+// onto a library (a new model) or onto another model, by the same rules; see split_files.
 //
 // The model dropped on keeps its name and folder; the other's files move into it with their folder
 // structure, as renames on the share (both are in the store), never copies. A file whose path is
@@ -229,6 +231,214 @@ pub fn merge_models(conn: &mut Connection, root: &Path, from: i64, into: i64) ->
     })
 }
 
+// ---------------------------------------------------------------------------------------------
+// Splitting: some of a model's files dragged onto a library or another model
+
+/// Where picked files go.
+#[derive(Debug, Clone, Copy)]
+pub enum FilesTo {
+    /// A new model in this library.
+    Library(i64),
+    /// This existing model.
+    Model(i64),
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitOutcome {
+    pub model_id: i64,
+    pub library_name: String,
+    pub folder: String,
+    pub moved: usize,
+    pub duplicates: usize,
+    pub renamed: Vec<String>,
+    pub warning: Option<String>,
+}
+
+/// The new model's name, and the part of each path dropped from it: picked files that all sit in
+/// one top folder become a model named after it, with that folder's contents; otherwise it's named
+/// after the first 3D file (or the first file) and the paths are kept.
+fn new_model_name(rels: &[String]) -> (String, String) {
+    let top = |r: &String| r.split_once('/').map(|(t, _)| t.to_string());
+    if let Some(first) = top(&rels[0]) {
+        if rels.iter().all(|r| top(r).as_deref() == Some(first.as_str())) {
+            return (first.clone(), format!("{first}/"));
+        }
+    }
+    let pick = rels.iter().find(|r| layout::kind_of(r).is_3d()).unwrap_or(&rels[0]);
+    let file = pick.rsplit('/').next().unwrap_or(pick);
+    let stem = file.rsplit_once('.').map(|(s, _)| s).filter(|s| !s.is_empty()).unwrap_or(file);
+    (stem.to_string(), String::new())
+}
+
+/// Moves some of a model's files into a new model in a library, or into another model, keeping
+/// their folders (docs/spec.md, "Splitting a model"). The same rules as a merge: renames, never
+/// copies; an identical file already there is a duplicate, deleted once the rest has moved; a
+/// different one is saved as "name (2)"; a failure puts every file back. Moving every file is a
+/// move or a merge, which the tile does, so it's refused here.
+pub fn split_files(conn: &mut Connection, root: &Path, from: i64, rels: &[String], to: FilesTo) -> AppResult<SplitOutcome> {
+    check_root(root)?;
+    if rels.is_empty() {
+        return Err(msg("No files were picked"));
+    }
+    let a = present_model(conn, from)?;
+    let a_dir = root.join(&a.library).join(&a.folder);
+    let all: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT rel_path FROM files WHERE model_id = ?1")?;
+        let rows = stmt.query_map([from], |r| r.get(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for r in rels {
+        if !all.contains(r) {
+            return Err(msg(format!("{r} isn't part of {}; rescan the store", a.folder)));
+        }
+    }
+    let mut rels: Vec<String> = rels.to_vec();
+    rels.sort();
+    rels.dedup();
+    if rels.len() == all.len() {
+        return Err(msg("To move every file, drag the model's tile instead"));
+    }
+
+    // Where they go: an existing model's folder, or a new one, created by the first move.
+    let (library, folder, strip, existing) = match to {
+        FilesTo::Model(id) => {
+            if id == from {
+                return Err(msg("Those files are already in this model"));
+            }
+            let b = present_model(conn, id)?;
+            (b.library, b.folder, String::new(), Some(id))
+        }
+        FilesTo::Library(library_id) => {
+            let (library, _) = crate::ops::present_library(conn, library_id)?;
+            let lib_dir = root.join(&library);
+            if !lib_dir.is_dir() {
+                return Err(msg(format!("The {library} folder is missing; rescan the store")));
+            }
+            let (name, strip) = new_model_name(&rels);
+            let mut folder = crate::filing::sanitize_name(&name);
+            if crate::ops::taken(conn, &lib_dir, library_id, &folder, None)? {
+                folder = crate::filing::next_free_folder(&lib_dir, &folder);
+            }
+            (library, folder, strip, None)
+        }
+    };
+    let b_dir = root.join(&library).join(&folder);
+    if existing.is_some() && !b_dir.is_dir() {
+        return Err(msg(format!("The folder of {folder} is missing; rescan the store")));
+    }
+
+    let mut new_rel: HashMap<String, String> = HashMap::new();
+    let mut duplicates: Vec<PathBuf> = Vec::new();
+    let mut renamed = Vec::new();
+    let mut journal = Journal::default();
+    let moved = (|| -> AppResult<()> {
+        for rel in &rels {
+            let src = a_dir.join(crate::preview::safe_rel(rel)?);
+            let dest_rel = rel.strip_prefix(&strip).unwrap_or(rel);
+            let mut target = b_dir.join(crate::preview::safe_rel(dest_rel)?);
+            if target.exists() {
+                let same = hash_file(&target)
+                    .and_then(|t| hash_file(&src).map(|s| s == t))
+                    .map_err(|e| msg(format!("Couldn't compare {rel}: {e}")))?;
+                if same {
+                    duplicates.push(src);
+                    new_rel.insert(rel.clone(), dest_rel.to_string());
+                    continue;
+                }
+                target = next_free_file(&target);
+                renamed.push(rel_of(&target, &b_dir));
+            }
+            if let Some(parent) = target.parent() {
+                journal.ensure_dir(parent)?;
+            }
+            fs::rename(&src, &target).map_err(|e| rename_error(e, "move the files"))?;
+            journal.moves.push((src, target.clone()));
+            new_rel.insert(rel.clone(), rel_of(&target, &b_dir));
+        }
+        Ok(())
+    })();
+    if let Err(e) = moved {
+        journal.undo();
+        return Err(e);
+    }
+
+    // The catalog: the target is indexed (a new model gets its row here), the cover and per-file
+    // units follow their files, and the model they left is indexed again.
+    let catalog = (|| -> AppResult<i64> {
+        let to_id = scan::index_model(conn, root, &library, &folder)?;
+        let tx = conn.transaction()?;
+        let from_cover: Option<String> = tx.query_row("SELECT cover FROM models WHERE id = ?1", [from], |r| r.get(0))?;
+        if let Some(c) = from_cover.filter(|c| new_rel.contains_key(c)) {
+            tx.execute("UPDATE models SET cover = NULL WHERE id = ?1", [from])?;
+            tx.execute("UPDATE models SET cover = ?2 WHERE id = ?1 AND cover IS NULL", params![to_id, new_rel[&c]])?;
+        }
+        for (old, new) in &new_rel {
+            tx.execute(
+                "INSERT OR IGNORE INTO file_units (model_id, rel_path, unit)
+                 SELECT ?2, ?3, unit FROM file_units WHERE model_id = ?1 AND rel_path = ?4",
+                params![from, to_id, new, old],
+            )?;
+            tx.execute("DELETE FROM file_units WHERE model_id = ?1 AND rel_path = ?2", params![from, old])?;
+        }
+        tx.commit()?;
+        Ok(to_id)
+    })();
+    let to_id = match catalog {
+        Ok(id) => id,
+        Err(e) => {
+            journal.undo();
+            if existing.is_none() {
+                let _ = conn.execute(
+                    "DELETE FROM models WHERE folder = ?1 AND library_id = (SELECT id FROM libraries WHERE name = ?2)",
+                    params![folder, library],
+                );
+            } else {
+                let _ = scan::index_model(conn, root, &library, &folder);
+            }
+            return Err(e);
+        }
+    };
+
+    let mut warning = None;
+    for d in &duplicates {
+        if let Err(e) = fs::remove_file(d) {
+            warning = Some(format!("Moved, but {} couldn't be removed: {e}", d.display()));
+        }
+    }
+    // Subfolders the files left empty go; the model's own folder stays, it still has files.
+    let mut dirs: Vec<PathBuf> = rels
+        .iter()
+        .filter_map(|r| a_dir.join(r).parent().map(Path::to_path_buf))
+        .filter(|d| d != &a_dir && d.starts_with(&a_dir))
+        .collect();
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+    dirs.dedup();
+    for d in dirs {
+        let mut cur = d.as_path();
+        while cur != a_dir && cur.starts_with(&a_dir) {
+            if cur.is_dir() && layout::is_empty_tree(cur) {
+                let _ = layout::remove_empty_tree(cur);
+            }
+            match cur.parent() {
+                Some(p) => cur = p,
+                None => break,
+            }
+        }
+    }
+    scan::index_model(conn, root, &a.library, &a.folder)?;
+
+    Ok(SplitOutcome {
+        model_id: to_id,
+        library_name: library,
+        folder,
+        moved: journal.moves.len(),
+        duplicates: duplicates.len(),
+        renamed,
+        warning,
+    })
+}
+
 /// Whether a model row still exists (after a merge, the merged one doesn't).
 #[cfg(test)]
 fn exists(conn: &Connection, id: i64) -> bool {
@@ -375,5 +585,89 @@ mod tests {
         assert!(w.root.join("Toys/chameleon/hook.stl").exists());
         assert!(!w.root.join("Tools/hook").exists());
         assert!(w.root.join("Tools").is_dir(), "the library stays");
+    }
+
+    fn library(w: &World, name: &str) -> i64 {
+        w.conn.query_row("SELECT id FROM libraries WHERE name = ?1", [name], |r| r.get(0)).unwrap()
+    }
+
+    fn rels(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn files_from_one_folder_become_a_new_model_named_after_it() {
+        let mut w = world();
+        let cherry = w.model("cherry");
+        let tools = library(&w, "Tools");
+        let out = split_files(&mut w.conn, &w.root.clone(), cherry, &rels(&["parts/leg.stl", "parts/branch.stl"]), FilesTo::Library(tools)).unwrap();
+
+        assert_eq!((out.library_name.as_str(), out.folder.as_str(), out.moved), ("Tools", "parts", 2));
+        assert_eq!(listing(&w.root.join("Tools/parts")), vec!["branch.stl", "leg.stl"]);
+        assert_eq!(listing(&w.root.join("Toys/cherry")), vec!["Thumbs.db", "chameleon.3mf", "cherry.3mf", "photo.jpg"]);
+        assert!(!w.root.join("Toys/cherry/parts").exists(), "the emptied subfolder goes");
+        assert_eq!(w.model("parts"), out.model_id);
+        let count = |id: i64| -> i64 { w.conn.query_row("SELECT COUNT(*) FROM files WHERE model_id = ?1", [id], |r| r.get(0)).unwrap() };
+        assert_eq!((count(out.model_id), count(cherry)), (2, 3), "both are indexed again");
+    }
+
+    #[test]
+    fn loose_files_are_named_after_the_first_3d_file_and_take_the_cover_along() {
+        let mut w = world();
+        let cherry = w.model("cherry");
+        let toys = library(&w, "Toys");
+        w.conn.execute("UPDATE models SET cover = 'photo.jpg', designer = 'Ann' WHERE id = ?1", [cherry]).unwrap();
+        let out = split_files(&mut w.conn, &w.root.clone(), cherry, &rels(&["photo.jpg", "cherry.3mf"]), FilesTo::Library(toys)).unwrap();
+
+        assert_eq!(out.folder, "cherry (2)", "cherry is taken");
+        assert_eq!(listing(&w.root.join("Toys/cherry (2)")), vec!["cherry.3mf", "photo.jpg"]);
+        let cover = |id: i64| -> Option<String> { w.conn.query_row("SELECT cover FROM models WHERE id = ?1", [id], |r| r.get(0)).unwrap() };
+        assert_eq!(cover(out.model_id).as_deref(), Some("photo.jpg"));
+        assert_eq!(cover(cherry), None);
+        let designer: String = w.conn.query_row("SELECT designer FROM models WHERE id = ?1", [out.model_id], |r| r.get(0)).unwrap();
+        assert_eq!(designer, "", "nothing typed is copied: a split-off part is often another model");
+    }
+
+    #[test]
+    fn files_dropped_on_a_model_follow_the_merge_rules() {
+        let mut w = world();
+        let (cherry, chameleon) = (w.model("cherry"), w.model("chameleon"));
+        w.conn.execute("INSERT INTO file_units VALUES (?1, 'chameleon.3mf', 'in')", [cherry]).unwrap();
+        let out = split_files(&mut w.conn, &w.root.clone(), cherry, &rels(&["parts/leg.stl", "chameleon.3mf"]), FilesTo::Model(chameleon)).unwrap();
+
+        assert_eq!((out.model_id, out.moved, out.duplicates), (chameleon, 1, 1));
+        assert_eq!(out.renamed, vec!["chameleon (2).3mf"]);
+        assert_eq!(listing(&w.root.join("Toys/chameleon")), vec!["chameleon (2).3mf", "chameleon.3mf", "parts/leg.stl"]);
+        assert_eq!(listing(&w.root.join("Toys/cherry")), vec!["Thumbs.db", "cherry.3mf", "parts/branch.stl", "photo.jpg"]);
+        let unit: String = w
+            .conn
+            .query_row("SELECT unit FROM file_units WHERE model_id = ?1 AND rel_path = 'chameleon (2).3mf'", [chameleon], |r| r.get(0))
+            .unwrap();
+        assert_eq!(unit, "in");
+    }
+
+    #[test]
+    fn a_split_is_refused_when_it_would_be_a_move_or_a_merge_or_makes_no_sense() {
+        let mut w = world();
+        let (hook, cherry) = (w.model("hook"), w.model("cherry"));
+        let toys = library(&w, "Toys");
+        let root = w.root.clone();
+        assert!(split_files(&mut w.conn, &root, hook, &rels(&["hook.stl"]), FilesTo::Library(toys)).is_err(), "every file");
+        assert!(split_files(&mut w.conn, &root, cherry, &[], FilesTo::Library(toys)).is_err());
+        assert!(split_files(&mut w.conn, &root, cherry, &rels(&["nope.stl"]), FilesTo::Library(toys)).is_err());
+        assert!(split_files(&mut w.conn, &root, cherry, &rels(&["../hook/hook.stl"]), FilesTo::Library(toys)).is_err());
+        assert!(split_files(&mut w.conn, &root, cherry, &rels(&["cherry.3mf"]), FilesTo::Model(cherry)).is_err());
+        assert!(w.root.join("Tools/hook/hook.stl").exists());
+    }
+
+    #[test]
+    fn a_failed_split_puts_the_files_back() {
+        let mut w = world();
+        let (cherry, chameleon) = (w.model("cherry"), w.model("chameleon"));
+        let before = (listing(&w.root.join("Toys/cherry")), listing(&w.root.join("Toys/chameleon")));
+        fs::create_dir_all(w.root.join("Toys/chameleon/photo.jpg")).unwrap();
+        assert!(split_files(&mut w.conn, &w.root.clone(), cherry, &rels(&["cherry.3mf", "photo.jpg"]), FilesTo::Model(chameleon)).is_err());
+        fs::remove_dir(w.root.join("Toys/chameleon/photo.jpg")).unwrap();
+        assert_eq!((listing(&w.root.join("Toys/cherry")), listing(&w.root.join("Toys/chameleon"))), before);
     }
 }

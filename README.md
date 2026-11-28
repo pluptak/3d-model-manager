@@ -20,7 +20,8 @@ on one PC, and runs on Windows only. See [Installing](#installing).
   see it larger, in 3D, in the side panel. Ignore or Recycle what you don't want. The tray's top edge drags
   to resize it.
 - **Filing in one drag.** Drop an inbox item, or files from Explorer, on a library (in the sidebar, or the
-  open library's grid) to make a new model, or on a model to add to it. Drop a model on another to merge them. Zips are extracted, a name clash asks what to do, and every copy is checked by hash
+  open library's grid) to make a new model, or on a model to add to it. Drop a model on another to merge them,
+  or drag some of a model's files out of its file list onto a library or another model to split it. Zips are extracted, a name clash asks what to do, and every copy is checked by hash
   before the original is removed.
 - **Libraries and a hidden library.** Libraries are the top-level folders. The hidden library (`_Hidden`)
   stays out of sight until "Show hidden" is on. It keeps models out of the way; it doesn't protect them.

@@ -92,14 +92,14 @@ pub(crate) fn present_model(conn: &Connection, id: i64) -> AppResult<ModelRow> {
     .ok_or_else(|| msg("That model no longer exists; rescan the store"))
 }
 
-fn present_library(conn: &Connection, id: i64) -> AppResult<(String, bool)> {
+pub(crate) fn present_library(conn: &Connection, id: i64) -> AppResult<(String, bool)> {
     conn.query_row("SELECT name, hidden FROM libraries WHERE id = ?1 AND present = 1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?
         .ok_or_else(|| msg("That library no longer exists; rescan the store"))
 }
 
 /// Whether `folder` is taken in a library, on disk or by another present model in the catalog.
-fn taken(conn: &Connection, lib_dir: &Path, library_id: i64, folder: &str, except_model: Option<i64>) -> AppResult<bool> {
+pub(crate) fn taken(conn: &Connection, lib_dir: &Path, library_id: i64, folder: &str, except_model: Option<i64>) -> AppResult<bool> {
     if lib_dir.join(folder).exists() {
         return Ok(true);
     }

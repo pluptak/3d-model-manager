@@ -314,7 +314,8 @@ items: moved, not copied (copy → verify → delete the original).
   to another library, hide, delete. They're on a tile's right-click menu and the panel's "…" button; "Open in
   slicer" and "Open folder" are also buttons in the panel. Dragging a tile onto a library moves it there. When
   the name is taken in the target library, the app asks before moving it as "Name (2)". Dragging a tile onto
-  another tile merges it into that model (see "Merging models").
+  another tile merges it into that model (see "Merging models"). Files dragged out of the panel's file list
+  split a model (see "Splitting a model").
 
 ### Merging models
 
@@ -333,6 +334,26 @@ onto the other. The app asks first.
   deleted; the kept model is indexed again and opens in the panel.
 - If any rename fails (a file open in the slicer), the ones already done are undone and nothing changes. There
   is no Undo afterwards.
+
+### Splitting a model
+
+The reverse of a merge, for files grouped wrongly: some of a model's files are dragged out of its file list
+in the side panel. A merge isn't remembered, so a split picks files rather than undoing one.
+
+- Each file row has a tick box (shown on hover, and on every row once one is ticked). Dragging a ticked row
+  drags every ticked file; dragging an unticked row drags that file alone. A note above the list says how
+  many are picked and what dragging them does.
+- **Onto a library** (the model's own or another): they become a new model there. If they all sit in one
+  top folder, the model is named after it and gets that folder's contents; otherwise it's named after the
+  first 3D file (or the first file), keeping their paths. A taken name gets "(2)". Nothing typed is copied
+  (a split-off part is often another model); the cover goes along if it's one of the files.
+- **Onto another model's tile:** they move into it, keeping their paths.
+- The merge's rules hold: renames, never copies; an identical file already there is kept once, a different
+  one is saved as `name (2).ext`; per-file OBJ units follow their files; a failure puts every file back.
+  Subfolders the files leave empty are removed; the model they left is indexed again and stays in the panel.
+- The app asks first. Picking every file is the model itself moving or merging, and is done as dragging its
+  tile would (the move, or the merge with its question).
+- **Out of the window**, the same drag copies the files into Explorer or the slicer instead.
 - **Toasts** show at most four at a time. Deleting a model shows one with Undo.
 - **Tags:** free-form, with autocomplete from tags already used.
 
@@ -527,11 +548,21 @@ logged and confirmed by a person, and the in-app drags also checked by script:
   tile the person let go on.
 - **Inside the app:** pointer events with pointer capture, not HTML5 drag and drop. With the native drop on,
   HTML5 drag and drop is broken on Windows: `dragstart` fires, but `dragover` and `drop` never reach the page.
-- **Out to Explorer or the slicer:** `tauri-plugin-drag` (`startDrag`, copy mode). Drops into an Explorer
-  folder and onto the slicer's window both work.
+- **Out to Explorer or the slicer:** the app's own `drag_out` command (`dragout.rs`): the shell's data object
+  for the files (`SHCreateShellItemArrayFromIDLists`, `BHID_DataObject`) and `DoDragDrop` in copy mode, on
+  the main thread. Drops into an Explorer folder and onto the slicer's window both work. It replaced
+  `tauri-plugin-drag`, which canonicalized every path first: a store on a share became `\\?\UNC\…`, which
+  the shell can't make an item from, and the plugin unwrapped that failure on the main thread, so a drag-out
+  from a share closed the app. Paths now go to the shell as the store has them, and every failure comes back
+  as an error. If the button is already up when the drag would start, it's a cancel, not a drop wherever
+  the cursor is.
 - **One gesture for both:** an in-app drag that leaves the window becomes an OS drag. Pointer capture keeps
-  reporting moves up to the window's edge, and calling `startDrag` there, with the button still held, carries
-  on as an ordinary drag into Explorer or the slicer.
+  reporting moves up to the window's edge, and starting the OS drag there, with the button still held,
+  carries on as an ordinary drag into Explorer or the slicer.
+- **In-app drags listen on the window**, not the element they started on: a re-render can replace that
+  element mid-drag, and the release must still end the drag. Text selection is off while the button is down,
+  and cleared when a drag starts: a press on selected text starts the browser's own text drag, which cancels
+  the pointer drag.
 - **The app's own drags come back in.** A drag-out starts over the app's own window, so the native drop
   handler sees it as an incoming drag, carrying the store's own file paths, until it leaves the window. While
   a drag-out is in progress the app ignores native drop events, and files from inside the store are never
@@ -557,7 +588,7 @@ logged and confirmed by a person, and the in-app drags also checked by script:
 - Dragging in from Explorer
 - The catalog, the hash index, watcher and rescan, re-matching after Explorer renames, the Orphaned list
 - Tags, notes, source URL and designer (typed, or fetched from the source page and reviewed)
-- Merging models; looking at inbox items in the side panel; the resizable inbox tray
+- Merging and splitting models; looking at inbox items in the side panel; the resizable inbox tray
 - Thumbnails with the cover order and pinning; the 3D viewer with every part and its dimensions; G-code
   thumbnail and info; embedded thumbnails for `.f3d` and `.blend`
 - Search and filters
