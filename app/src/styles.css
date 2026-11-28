@@ -454,6 +454,10 @@ select {
   padding: 18px 20px 28px;
   overflow-y: auto;
   align-content: start;
+  /* Fills the space above the inbox tray however few tiles there are, so the tray stays at the
+     bottom and the whole area takes drops. */
+  flex: 1;
+  min-height: 0;
 }
 
 .tile {
@@ -723,6 +727,7 @@ select {
 .misfits {
   padding: 16px 20px 28px;
   overflow-y: auto;
+  flex: 1;
 }
 
 .misfits .intro {
@@ -918,6 +923,13 @@ body.dragging * {
   background: var(--accent-soft) !important;
 }
 
+/* The open library's grid, when a drop there would file into it. */
+.drop-area {
+  outline: 2px dashed var(--accent);
+  outline-offset: -8px;
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+
 .tile.drop-hover {
   outline-offset: 2px;
   box-shadow: 0 0 0 4px var(--accent-soft);
@@ -1027,7 +1039,7 @@ body.dragging * {
   user-select: none;
 }
 
-.inbox-row:hover {
+.inbox-row:hover:not(:has(.inbox-parts-wrap:hover)) {
   background: color-mix(in srgb, var(--ink) 5%, transparent);
 }
 
@@ -1107,19 +1119,88 @@ body.dragging * {
   color: var(--danger);
 }
 
-.inbox-files {
-  list-style: none;
-  margin: 0 0 6px 66px;
-  padding: 4px 0;
-  border-left: 2px solid var(--line);
+.chevron-space {
+  width: 24px;
+  flex: none;
 }
 
-.inbox-files li {
+/* An opened item's parts: a tree of the folders and files inside it. */
+.inbox-parts-wrap {
+  margin: 0 0 6px 32px;
+  padding: 2px 0 4px 8px;
+  border-left: 2px solid var(--line);
+  cursor: default;
+}
+
+.parts-hint {
+  margin: 2px 0 4px 6px;
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.inbox-parts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.inbox-parts .inbox-parts {
+  margin-left: 22px;
+}
+
+.part-line {
   display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 2px 10px;
-  font-size: 12.5px;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 0 4px;
+  border-radius: 6px;
+  cursor: grab;
+}
+
+.part-line:hover {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+
+.part-line.static {
+  cursor: default;
+}
+
+.part-line.static:hover {
+  background: none;
+}
+
+.inbox-part.selected > .part-line {
+  background: var(--accent-soft);
+}
+
+.part-thumb {
+  width: 30px;
+  height: 22px;
+  border-radius: 4px;
+  object-fit: cover;
+  flex: none;
+  background: var(--thumb-bg);
+}
+
+.kind-icon.small {
+  width: 30px;
+  height: 22px;
+  border-radius: 4px;
+}
+
+.part-name {
+  font-size: 13px;
+  font-weight: 500;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inbox-error.part-error {
+  margin: 0 0 4px 70px;
 }
 
 /* ---------- clash dialog and small controls ---------- */

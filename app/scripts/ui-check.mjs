@@ -3,7 +3,8 @@
 // tags and notes. Milestone 2: the inbox, filing by real pointer drags (file, zip, clash, merge
 // onto a tile), Ignore and Recycle, checked on disk. Then, in order: thumbnails, the viewer and
 // G-code (3); library and model operations, the trash and the slicer (4); the watcher, orphans,
-// backups and the unreachable store (5); the tidy-up (6). Explorer drops can't be scripted.
+// backups and the unreachable store (5); the tidy-up (6); then splitting an inbox folder into
+// models and dropping on the open library. Explorer drops can't be scripted.
 // Screenshots go to the folder given as the first argument (default app/dev-data/screens).
 //
 //   npm --prefix app run ui-check -- <screenshot-folder>
@@ -196,8 +197,10 @@ check(
 );
 check("partial download counted as still downloading", /1 still downloading/.test(await app.evaluate(`document.querySelector('.tray-status').textContent`)));
 await app.click('[data-inbox-item="goblin-v2.zip"] .icon-only[aria-expanded]');
-await sleep(300);
-check("zip contents listed from inside", (await text('[data-inbox-item="goblin-v2.zip"] .inbox-files li span:first-child')).join() === "goblin-v2/goblin_v2.stl");
+await app.click('[data-inbox-item="goblin-v2.zip"] [data-inbox-part="goblin-v2"] .icon-only[aria-expanded]');
+const zipParts = await app.evaluate(`[...document.querySelectorAll('[data-inbox-item="goblin-v2.zip"] [data-inbox-part]')].map((li) => li.dataset.inboxPart).join()`);
+check("zip contents listed from inside, as a tree", zipParts === "goblin-v2,goblin-v2/goblin_v2.stl", zipParts);
+check("a zip's parts say to extract it first", (await text('[data-inbox-item="goblin-v2.zip"] .parts-hint')).join().startsWith("Extract the zip"));
 await app.screenshot(join(shots, "5-inbox.png"));
 
 // A loose file onto a library.
@@ -576,6 +579,76 @@ check("left as misfits: only the unticked file and the photos folder", JSON.stri
 const orcId = await idOf("Orc");
 check("the moved model has its folder tags", orcId !== null && JSON.stringify(await tagsOf(orcId)) === JSON.stringify(["dnd", "monsters"]));
 check("no orphans from the tidy-up", !(await app.evaluate(`!!document.querySelector('[data-nav="orphans"]')`)));
+
+// ---------------------------------------------------------------- inbox parts and the open library
+// A download holding several unrelated models: its parts are picked out and filed one by one, the
+// open library's grid takes drops between its tiles, and the tray stays at the bottom however few
+// tiles there are.
+const pack = join(inboxDir, "model-pack");
+const packFiles = {
+  "Bracket/bracket.stl": stl("bracket"),
+  "Bracket/bracket.png": readFileSync(S("Miniatures", "Benchy", "benchy.png")),
+  "Hook/files/hook.stl": stl("hook"),
+  "spacer.stl": stl("spacer"),
+  "Thumbs.db": "clutter",
+};
+for (const [rel, content] of Object.entries(packFiles)) {
+  mkdirSync(dirname(join(pack, rel)), { recursive: true });
+  writeFileSync(join(pack, rel), content);
+}
+const settledAt = new Date(Date.now() - 60_000);
+for (const rel of [...Object.keys(packFiles), "Bracket", "Hook/files", "Hook", "."]) utimesSync(join(pack, rel), settledAt, settledAt);
+await app.click(".sidebar .nav-item");
+await waitInbox(`n.includes('model-pack')`);
+await app.click('[data-inbox-item="model-pack"] .icon-only[aria-expanded]');
+const topParts = await app.evaluate(`[...document.querySelectorAll('[data-inbox-item="model-pack"] .inbox-part')].map((li) => li.dataset.inboxPart).join()`);
+check("an opened folder lists its parts, folders first", topParts === "Bracket,Hook,spacer.stl", topParts);
+
+// One part onto a library in the sidebar.
+hover = await app.drag('[data-inbox-part="Bracket"] .part-name', '[data-library="Tools"]');
+check("a part drags onto a library", hover?.startsWith("library:"), hover);
+await app.waitFor(`!document.querySelector('[data-inbox-part="Bracket"]')`, 15000);
+check("the part is filed as a model of its own", files(S("Tools", "Bracket")).join() === "bracket.png,bracket.stl", files(S("Tools", "Bracket")).join());
+check("the rest of the download stays in the inbox", !existsSync(join(pack, "Bracket")) && (await inboxNames()).includes("model-pack"));
+
+// Picking several parts; parts can't be ignored, only filed or recycled.
+const clickWith = (sel, mods) =>
+  app.evaluate(`document.querySelector(${JSON.stringify(sel)}).dispatchEvent(new MouseEvent('click', { bubbles: true, ...${JSON.stringify(mods)} }))`);
+await app.click('[data-inbox-part="Hook"] .part-name');
+await clickWith('[data-inbox-part="spacer.stl"] .part-name', { shiftKey: true });
+await sleep(200);
+check("Shift+click picks a range of parts", (await text(".tray-head .subtle")).includes("2 selected"));
+check("Ignore is off for parts", await app.evaluate(`[...document.querySelectorAll('.tray-head button')].find((b) => b.textContent.includes('Ignore'))?.disabled === true`));
+await app.screenshot(join(shots, "20-inbox-parts.png"));
+await clickWith('[data-inbox-part="spacer.stl"] .part-name', { ctrlKey: true });
+await sleep(200);
+check("Ctrl+click drops one again", (await text(".tray-head .subtle")).includes("1 selected"));
+
+// An empty library takes the drop on its empty grid.
+const binId = await invoke("create_library", { name: "Parts bin" });
+await app.waitFor(`!!document.querySelector('[data-library="Parts bin"]')`, 30000);
+await app.click('[data-library="Parts bin"]');
+await app.waitFor(`!!document.querySelector('.empty[data-drop]')`);
+hover = await app.drag('[data-inbox-part="Hook"] .part-name', ".empty", `document.querySelector('.drop-area')?.dataset.drop ?? null`);
+check("the open library's empty grid lights up as a drop target", hover === `library:${binId}`, hover);
+await app.waitFor(`!!document.querySelector('.tile[data-model="Hook"]')`, 15000);
+check("dropped on the grid: filed into that library", files(S("Parts bin", "Hook")).join() === "files,files/hook.stl", files(S("Parts bin", "Hook")).join());
+
+// One tile: the tray stays at the bottom, and the free space under the tile takes the drop.
+const trayGap = await app.evaluate(`document.querySelector('.main').getBoundingClientRect().bottom - document.querySelector('.tray').getBoundingClientRect().bottom`);
+check("the tray stays at the bottom with one model", Math.abs(trayGap) < 2, `${trayGap}px from the bottom`);
+const free = await app.evaluate(`(() => {
+  const g = document.querySelector('.grid').getBoundingClientRect();
+  const t = document.querySelector('.grid .tile').getBoundingClientRect();
+  return { x: t.left + t.width / 2, y: (t.bottom + g.bottom) / 2 };
+})()`);
+hover = await app.drag('[data-inbox-part="spacer.stl"] .part-name', free, `document.querySelector('.drop-area')?.dataset.drop ?? null`);
+check("the space between tiles takes the drop", hover === `library:${binId}`, hover);
+await app.waitFor(`!!document.querySelector('.tile[data-model="spacer"]')`, 15000);
+check("a loose part becomes its own model", files(S("Parts bin", "spacer")).join() === "spacer.stl");
+await waitInbox(`!n.includes('model-pack')`);
+check("filing the last part removes the emptied download folder", !existsSync(pack));
+await app.screenshot(join(shots, "21-library-drop.png"));
 
 app.close();
 console.log(failures.length ? `\n${failures.length} FAILED` : "\nALL PASSED");

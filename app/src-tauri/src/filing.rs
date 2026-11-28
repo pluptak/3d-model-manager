@@ -314,17 +314,26 @@ struct Dest {
 }
 
 pub type Recycler<'a> = &'a dyn Fn(&Path) -> io::Result<()>;
+/// Called right after the source has been removed, before the new model is indexed.
+pub type AfterRemoved<'a> = &'a dyn Fn();
 
-pub fn file_item(conn: &mut Connection, root: &Path, req: &FileRequest, recycle: Recycler) -> FileOutcome {
+pub fn file_item(conn: &mut Connection, root: &Path, req: &FileRequest, recycle: Recycler, after_removed: AfterRemoved) -> FileOutcome {
     let mut out = FileOutcome { path: req.path.clone(), ..Default::default() };
-    match file_item_inner(conn, root, req, recycle, &mut out) {
+    match file_item_inner(conn, root, req, recycle, after_removed, &mut out) {
         Ok(()) => out.ok = true,
         Err(e) => out.error = Some(e.to_string()),
     }
     out
 }
 
-fn file_item_inner(conn: &mut Connection, root: &Path, req: &FileRequest, recycle: Recycler, out: &mut FileOutcome) -> AppResult<()> {
+fn file_item_inner(
+    conn: &mut Connection,
+    root: &Path,
+    req: &FileRequest,
+    recycle: Recycler,
+    after_removed: AfterRemoved,
+    out: &mut FileOutcome,
+) -> AppResult<()> {
     if !root.is_dir() {
         return Err(msg("Store unavailable"));
     }
@@ -380,6 +389,7 @@ fn file_item_inner(conn: &mut Connection, root: &Path, req: &FileRequest, recycl
         ItemKind::Folder => fs::remove_dir_all(&src),
         ItemKind::Zip => recycle(&src),
     };
+    after_removed();
     if let Err(e) = removed {
         out.warning = Some(format!("Filed, but the original couldn't be removed: {e}"));
     }
@@ -483,7 +493,7 @@ mod tests {
             let bin = self.recycled.clone();
             let recycle = move |p: &Path| fs::rename(p, bin.join(p.file_name().unwrap()));
             let req = FileRequest { path: self.inbox.join(name).to_string_lossy().into_owned(), target, on_clash };
-            file_item(&mut self.conn, &self.root, &req, &recycle)
+            file_item(&mut self.conn, &self.root, &req, &recycle, &|| ())
         }
     }
 
@@ -622,7 +632,7 @@ mod tests {
             target,
             on_clash: None,
         };
-        let out = file_item(&mut w.conn, &w.root.clone(), &req, &|_| Ok(()));
+        let out = file_item(&mut w.conn, &w.root.clone(), &req, &|_| Ok(()), &|| ());
         assert_eq!(out.error.as_deref(), Some("This is already in the store"));
     }
 }

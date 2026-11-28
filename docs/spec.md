@@ -184,11 +184,20 @@ A rename or move done in the app never goes through these steps: the app updates
   cancelled one and stops counting. Only `.zip` counts as an archive: `.rar` and `.7z` are skipped, and
   you extract those yourself.
 - **The tray.** The inbox is a tray docked under the model grid, so its items can be dragged onto a library
-  in the sidebar or onto a model tile above it. The sidebar's Inbox entry shows the item count and opens
+  in the sidebar, onto the open library's grid, or onto a model tile above it. The grid fills the space
+  above the tray however few models it shows, so the tray always sits at the bottom of the window. The sidebar's Inbox entry shows the item count and opens
   or closes the tray. It lists everything that's there, newest first by modified time. There is no "only
   new" filter: the backlog is work to clear.
-- Each item shows a thumbnail, name, type, size and date. Zips and folders expand to show the 3D files
-  inside. Click selects, Ctrl+click and Shift+click select more, and dragging a selected item drags them all.
+- Each item shows a thumbnail, name, type, size and date. Zips and folders open to show their 3D files as a
+  tree of the folders and files inside. Click selects, Ctrl+click and Shift+click select more, and dragging a
+  selected item drags them all.
+- **Parts of a folder.** A download often holds several unrelated models. Inside an opened folder item,
+  every folder and file is a *part*: it has its own thumbnail, and is selected (Shift+click picks a range
+  among its siblings) and dragged like an item, so it is filed as a model of its own (a folder like a folder
+  item, a file like a loose file) while the rest stays in the inbox. A part and the item or folder it's in
+  are never selected together. Parts can be recycled but not ignored: Ignore is for whole items. A zip's parts
+  are listed but can't be filed on their own, since they aren't files on disk yet; extract the zip in Explorer
+  first and its folder shows up as an item.
 - **Other actions besides filing:**
   - **Recycle** sends the item to the Windows Recycle Bin.
   - **Ignore** leaves it on disk but drops it from the inbox for good. It is remembered by path and hash,
@@ -238,6 +247,10 @@ With several items, the prompt offers "Do this for the remaining clashes". *(def
   source. Moved files are deleted once the copy is verified; only zips go to the Recycle Bin.
 - **Inside the store** (rename, moving between libraries, hide, trash, tidy-up): a rename on the share, not a
   copy.
+- **A part of an inbox folder** is removed like an item once filed (or recycled). The folders above it that
+  are left with nothing but empty folders and Windows clutter (`Thumbs.db`, `desktop.ini`) are removed too,
+  up to the item itself, so a download leaves the inbox folder with its last part. Anything else left in it,
+  a readme or a photo, keeps the folder on disk; with no 3D files left, it drops out of the inbox.
 - If anything fails (the share drops, a file is locked), the partial copy is removed and the source is left
   untouched. The item stays in the inbox with the error shown.
 - A new model is indexed and its thumbnail rendered right away. When a single item was filed, its model
@@ -268,7 +281,9 @@ items: moved, not copied (copy → verify → delete the original).
   and grouping folders (3D files only in subfolders, not counting inner folders: see the tidy-up). Each says
   why; "Tidy up…" at the top opens the tidy-up, which proposes where they go.
 - **Main area:** a thumbnail grid of models, for the library, collection or search you picked, with the
-  inbox tray under it.
+  inbox tray under it. With a library open, the whole grid is a drop target for that library: inbox items
+  and Explorer files dropped on the empty grid or between tiles are filed into it, as on its sidebar entry,
+  and a tile still takes drops of its own.
 - **Search:** model name, file names, tags, notes, source URL and designer. Filters: library, tag and file
   type. *(default)*
 - **Model panel:** the 3D viewer, tags, source URL, designer, notes, G-code info for G-code files, the file

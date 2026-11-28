@@ -261,6 +261,7 @@ pub async fn plan_filing(state: State<'_, AppState>, paths: Vec<String>, target:
 #[tauri::command]
 pub async fn file_items(app: AppHandle, state: State<'_, AppState>, requests: Vec<FileRequest>) -> AppResult<Vec<FileOutcome>> {
     let root = PathBuf::from(store_root(&state)?);
+    let inboxes = state.settings.lock().unwrap().inboxes.clone();
     let _one_at_a_time = state.filing.lock().unwrap();
     let mut conn = catalog::open(&paths::catalog_file())?;
     let total = requests.len();
@@ -268,9 +269,16 @@ pub async fn file_items(app: AppHandle, state: State<'_, AppState>, requests: Ve
     for (done, req) in requests.iter().enumerate() {
         let current = Path::new(&req.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let _ = app.emit("filing-progress", FilingProgress { done, total, current });
-        let outcome = filing::file_item(&mut conn, &root, req, &recycle);
+        // A part of an inbox item: its item keeps its time the moment the part is removed, before
+        // the new model is indexed, so the inbox never sees the item as a fresh download.
+        let part = inbox::Part::note(&inboxes, Path::new(&req.path));
+        let keep_time = || part.iter().for_each(inbox::Part::keep_time);
+        let outcome = filing::file_item(&mut conn, &root, req, &recycle, &keep_time);
         if let Some(id) = outcome.model_id {
             state.filed_during_scan.lock().unwrap().push(id);
+        }
+        if let Some(part) = part.filter(|_| !Path::new(&req.path).exists()) {
+            part.removed();
         }
         outcomes.push(outcome);
     }
@@ -278,24 +286,39 @@ pub async fn file_items(app: AppHandle, state: State<'_, AppState>, requests: Ve
     Ok(outcomes)
 }
 
-/// Recycle and Ignore only act on items directly inside an inbox folder.
-fn inbox_child(state: &AppState, path: &str) -> AppResult<PathBuf> {
+/// Ignore acts only on items directly inside an inbox folder.
+fn inbox_item(state: &AppState, path: &str) -> AppResult<PathBuf> {
     let p = PathBuf::from(path);
-    let parent = p.parent().map(inbox::path_key).unwrap_or_default();
     let inboxes = state.settings.lock().unwrap().inboxes.clone();
-    if inboxes.iter().any(|d| inbox::path_key(Path::new(d)).trim_end_matches('\\') == parent.trim_end_matches('\\')) {
-        Ok(p)
-    } else {
-        Err(msg(format!("{path} isn't in an inbox folder")))
+    match (inbox::containing_inbox(&inboxes, &p), p.parent()) {
+        (Some(dir), Some(parent)) if inbox::normalized_key(&dir) == inbox::normalized_key(parent) => Ok(p),
+        _ => Err(msg(format!("{path} isn't an item in an inbox folder"))),
+    }
+}
+
+/// Recycling and previews also reach the parts inside an item: a folder or file inside a folder
+/// item, which the tray lists when the item is opened (docs/spec.md, "Inboxes").
+fn inside_inbox(state: &AppState, path: &str) -> AppResult<PathBuf> {
+    let p = PathBuf::from(path);
+    let inboxes = state.settings.lock().unwrap().inboxes.clone();
+    match inbox::containing_inbox(&inboxes, &p) {
+        Some(_) => Ok(p),
+        None => Err(msg(format!("{path} isn't in an inbox folder"))),
     }
 }
 
 #[tauri::command]
 pub async fn recycle_items(state: State<'_, AppState>, paths: Vec<String>) -> AppResult<()> {
+    let inboxes = state.settings.lock().unwrap().inboxes.clone();
     let mut failures = Vec::new();
     for path in &paths {
-        if let Err(e) = inbox_child(&state, path).and_then(|p| recycle(&p).map_err(Into::into)) {
-            failures.push(format!("{path}: {e}"));
+        let part = inbox::Part::note(&inboxes, Path::new(path));
+        match inside_inbox(&state, path).and_then(|p| recycle(&p).map_err(Into::into)) {
+            // The folders a recycled part left empty go too, and its item keeps its time.
+            Ok(()) => {
+                part.map(|p| p.removed());
+            }
+            Err(e) => failures.push(format!("{path}: {e}")),
         }
     }
     if failures.is_empty() { Ok(()) } else { Err(msg(failures.join("\n"))) }
@@ -304,7 +327,7 @@ pub async fn recycle_items(state: State<'_, AppState>, paths: Vec<String>) -> Ap
 #[tauri::command]
 pub async fn ignore_items(state: State<'_, AppState>, paths: Vec<String>) -> AppResult<()> {
     for path in &paths {
-        let p = inbox_child(&state, path)?;
+        let p = inbox_item(&state, path)?;
         let fp = inbox::fingerprint(&p)?;
         catalog::add_ignore(&state.db.lock().unwrap(), &inbox::path_key(&p), path, &fp)?;
     }
@@ -343,7 +366,7 @@ fn open_loc(state: &AppState, loc: &Loc) -> AppResult<Box<dyn ReadSeek>> {
             Ok(Box::new(std::fs::File::open(path)?))
         }
         Loc::Inbox { path, inner } => {
-            let item = inbox_child(state, path)?;
+            let item = inside_inbox(state, path)?;
             preview::open_inbox(&item, inner)
         }
     }
@@ -402,7 +425,7 @@ pub async fn thumbnail_plans(state: State<'_, AppState>, model_ids: Vec<i64>) ->
 pub async fn inbox_thumbnail_plans(state: State<'_, AppState>, paths: Vec<String>) -> AppResult<Vec<ThumbPlan>> {
     let mut plans = Vec::with_capacity(paths.len());
     for path in paths {
-        let item = inbox_child(&state, &path)?;
+        let item = inside_inbox(&state, &path)?;
         let files: Vec<FileInfo> = inbox::all_files(&item)?
             .into_iter()
             .map(|(rel, size, mtime)| FileInfo {

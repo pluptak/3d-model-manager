@@ -289,6 +289,107 @@ pub fn list_folder_at(dir: &Path, ignores: &HashMap<String, String>, now: i64) -
     Ok(Listing { items, pending })
 }
 
+// ---------------------------------------------------------------------------------------------
+// Parts of an item (docs/spec.md, "Inboxes": picking parts out of a folder)
+
+/// `path_key` with `\` separators and no trailing one, for comparing a path with a folder.
+pub fn normalized_key(path: &Path) -> String {
+    path_key(path).replace('/', "\\").trim_end_matches('\\').to_string()
+}
+
+/// The inbox folder `path` sits in, at any depth below it, or None. A path that climbs out with
+/// `..` is in none, so the window can't reach outside an inbox through one.
+pub fn containing_inbox(inboxes: &[String], path: &Path) -> Option<PathBuf> {
+    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return None;
+    }
+    let key = normalized_key(path);
+    inboxes
+        .iter()
+        .map(PathBuf::from)
+        .find(|dir| {
+            let dir_key = normalized_key(dir);
+            !dir_key.is_empty() && key.starts_with(&format!("{dir_key}\\"))
+        })
+}
+
+/// A part of an inbox item (a folder or file inside a folder item), noted before it is filed or
+/// recycled.
+///
+/// Removing a part changes the item folder's modified time, which would make it look like a fresh
+/// download: hidden as "still downloading" for two seconds, then back collapsed at the top of the
+/// list. So the item folder keeps the time it had (`keep_time`), right after the part goes.
+pub struct Part {
+    path: PathBuf,
+    inbox: PathBuf,
+    item: PathBuf,
+    modified: Option<SystemTime>,
+}
+
+impl Part {
+    /// Some when `path` is inside an item in an inbox folder, not an item itself.
+    pub fn note(inboxes: &[String], path: &Path) -> Option<Part> {
+        let inbox = containing_inbox(inboxes, path)?;
+        let inbox_key = normalized_key(&inbox);
+        let item = path.ancestors().find(|a| a.parent().map(normalized_key).as_deref() == Some(inbox_key.as_str()))?;
+        if normalized_key(item) == normalized_key(path) {
+            return None;
+        }
+        let modified = fs::metadata(item).and_then(|m| m.modified()).ok();
+        Some(Part { path: path.to_path_buf(), inbox, item: item.to_path_buf(), modified })
+    }
+
+    /// Puts the item folder's modified time back, if the folder is still there.
+    pub fn keep_time(&self) {
+        if let Some(t) = self.modified.filter(|_| self.item.is_dir()) {
+            if let Err(e) = set_folder_modified(&self.item, t) {
+                eprintln!("inbox: couldn't keep the time of {}: {e}", self.item.display());
+            }
+        }
+    }
+
+    /// After the part has gone: removes the folders it left empty, then keeps the item's time.
+    pub fn removed(&self) -> usize {
+        let pruned = prune_emptied(&self.path, &self.inbox);
+        self.keep_time();
+        pruned
+    }
+}
+
+/// Sets a folder's modified time. Windows opens a folder only with backup semantics.
+fn set_folder_modified(dir: &Path, t: SystemTime) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        fs::OpenOptions::new().access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(dir)?
+    };
+    #[cfg(not(windows))]
+    let file = fs::File::open(dir)?;
+    file.set_modified(t)
+}
+
+/// After a part of an inbox item was filed (a folder or file inside it, which filing removed),
+/// removes the folders above it that are left holding nothing but empty folders and Windows
+/// clutter, up to the inbox item itself and never the inbox folder. Returns how many folders went.
+pub fn prune_emptied(path: &Path, inbox_dir: &Path) -> usize {
+    let stop = normalized_key(inbox_dir);
+    let mut removed = 0;
+    let mut dir = path.parent();
+    while let Some(d) = dir {
+        if !normalized_key(d).starts_with(&format!("{stop}\\")) || !layout::is_empty_tree(d) {
+            break;
+        }
+        match layout::remove_empty_tree(d) {
+            Ok(n) => removed += n,
+            Err(_) => break,
+        }
+        dir = d.parent();
+    }
+    removed
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -371,5 +472,73 @@ pub mod tests {
         write_zip(&p, &[("../../evil.stl", "x"), ("ok/fine.stl", "y")]);
         let entries = zip_entries(&p).unwrap();
         assert_eq!(entries.iter().map(|e| e.rel.as_str()).collect::<Vec<_>>(), vec!["ok/fine.stl"]);
+    }
+
+    #[test]
+    fn parts_are_found_inside_an_inbox_and_never_outside() {
+        let inboxes = vec![r"C:\Users\me\Downloads".to_string(), "D:/Inbox/".to_string()];
+        let inside = |p: &str| containing_inbox(&inboxes, Path::new(p)).map(|d| d.to_string_lossy().into_owned());
+        assert_eq!(inside(r"C:\Users\me\Downloads\pack\gear\gear.stl").as_deref(), Some(r"C:\Users\me\Downloads"));
+        assert_eq!(inside(r"c:\users\ME\downloads\pack").as_deref(), Some(r"C:\Users\me\Downloads"));
+        assert_eq!(inside(r"D:\Inbox\pack\a.stl").as_deref(), Some("D:/Inbox/"));
+        assert_eq!(inside(r"C:\Users\me\Downloads"), None);
+        assert_eq!(inside(r"C:\Users\me\Downloads2\a.stl"), None);
+        assert_eq!(inside(r"C:\Users\me\Downloads\..\Documents\a.stl"), None);
+    }
+
+    #[test]
+    fn filing_the_last_part_removes_the_folders_it_emptied() {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("Downloads");
+        write_old(&inbox.join("pack/one/one.stl"), b"solid one");
+        write_old(&inbox.join("pack/two/deep/two.stl"), b"solid two");
+        write_old(&inbox.join("pack/Thumbs.db"), b"clutter");
+        write_old(&inbox.join("kept/readme.txt"), b"keep me");
+
+        // "one" was filed (filing removed its folder); "pack" still holds "two".
+        fs::remove_dir_all(inbox.join("pack/one")).unwrap();
+        assert_eq!(prune_emptied(&inbox.join("pack/one"), &inbox), 0);
+        assert!(inbox.join("pack/two").exists());
+
+        // The last part goes: its empty parents go with it, up to the item, not the inbox.
+        fs::remove_file(inbox.join("pack/two/deep/two.stl")).unwrap();
+        assert_eq!(prune_emptied(&inbox.join("pack/two/deep/two.stl"), &inbox), 3);
+        assert!(!inbox.join("pack").exists());
+        assert!(inbox.exists());
+
+        // A folder with anything real left in it stays.
+        assert_eq!(prune_emptied(&inbox.join("kept/model.stl"), &inbox), 0);
+        assert!(inbox.join("kept/readme.txt").exists());
+    }
+
+    #[test]
+    fn a_part_leaves_its_item_settled_and_where_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("Downloads");
+        write_old(&inbox.join("pack/one/one.stl"), b"solid one");
+        write_old(&inbox.join("pack/two.stl"), b"solid two");
+        write_old(&inbox.join("loose.stl"), b"solid");
+        let inboxes = vec![inbox.to_string_lossy().into_owned()];
+        set_folder_modified(&inbox.join("pack"), SystemTime::now() - Duration::from_secs(3600)).unwrap();
+        let before = fs::metadata(inbox.join("pack")).unwrap().modified().unwrap();
+
+        // Items are not parts.
+        assert!(Part::note(&inboxes, &inbox.join("pack")).is_none());
+        assert!(Part::note(&inboxes, &inbox.join("loose.stl")).is_none());
+
+        // Removing a part keeps the item's time, so it is still listed, not "still downloading".
+        let part = Part::note(&inboxes, &inbox.join("pack/one")).unwrap();
+        fs::remove_dir_all(inbox.join("pack/one")).unwrap();
+        part.keep_time();
+        assert_eq!(fs::metadata(inbox.join("pack")).unwrap().modified().unwrap(), before);
+        let listing = list_folder(&inbox, &HashMap::new()).unwrap();
+        assert!(listing.items.iter().any(|i| i.name == "pack"), "{:?}", listing.items.iter().map(|i| &i.name).collect::<Vec<_>>());
+        assert_eq!(listing.pending, 0);
+
+        // The last part takes the emptied folder with it.
+        let last = Part::note(&inboxes, &inbox.join("pack/two.stl")).unwrap();
+        fs::remove_file(inbox.join("pack/two.stl")).unwrap();
+        assert_eq!(last.removed(), 1);
+        assert!(!inbox.join("pack").exists());
     }
 }
