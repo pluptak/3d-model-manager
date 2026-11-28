@@ -912,6 +912,10 @@ select {
 
 /* ---------- drag and drop ---------- */
 
+body.no-select {
+  user-select: none;
+}
+
 body.dragging,
 body.dragging * {
   cursor: grabbing !important;
@@ -1439,6 +1443,37 @@ body.resizing {
 
 .icon-only.pin.on {
   color: var(--accent);
+}
+
+/* Ticking files to drag them together (splitting a model). The boxes show on hover, and all of
+   them once one is ticked. */
+.file-tick {
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
+  opacity: 0;
+}
+
+.file-row:hover .file-tick,
+.files.picking .file-tick,
+.file-tick:focus-visible {
+  opacity: 1;
+}
+
+.pick-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 4px 0 -4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.pick-bar span {
+  flex: 1;
 }
 
 /* ---------- G-code ---------- */

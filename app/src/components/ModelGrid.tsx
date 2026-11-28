@@ -3,7 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "../store";
-import { api, parseDropTarget, type ModelCard } from "../api";
+import { parseDropTarget, type ModelCard } from "../api";
 import { observeVisible, useThumb } from "../preview/thumbs";
 import { consumeDragClick, startPointerDrag } from "../drag";
 import { modelMenu } from "../modelMenu";
@@ -99,7 +99,7 @@ function Tile({
             if (target?.type === "library") void useApp.getState().moveModel(model.id, target.id);
             if (target?.type === "model") void useApp.getState().mergeModels({ id: model.id, folder: model.folder }, target.id);
           },
-          dragOut: () => api.modelFilePaths(model.id, []),
+          dragOut: { modelId: model.id, rels: [] },
         })
       }
       onContextMenu={(e) => {

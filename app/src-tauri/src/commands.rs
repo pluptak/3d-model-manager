@@ -8,8 +8,9 @@ use crate::filing::{self, FileOutcome, FileRequest, PlanItem, Target};
 use crate::gcode::{self, GcodeInfo};
 use crate::inbox::{self, InboxItem};
 use crate::layout;
-use crate::merge::{self, MergeOutcome};
+use crate::merge::{self, FilesTo, MergeOutcome, SplitOutcome};
 use crate::backup::{self, BackupInfo};
+use crate::dragout;
 use crate::ops::{self, MoveOutcome, TrashItem};
 use crate::orphans::{self, Orphan};
 use crate::preview::{self, FileInfo, Loc, ReadSeek, Source, ThumbPlan};
@@ -544,6 +545,25 @@ pub async fn merge_models(state: State<'_, AppState>, from: i64, into: i64) -> A
     merge::merge_models(&mut state.db.lock().unwrap(), Path::new(&root), from, into)
 }
 
+/// Moves some of a model's files into a new model in a library, or into another model
+/// (docs/spec.md, "Splitting a model"). `to` is a drop target: "library:<id>" or "model:<id>".
+#[tauri::command]
+pub async fn split_files(state: State<'_, AppState>, from: i64, rels: Vec<String>, to: String) -> AppResult<SplitOutcome> {
+    let root = store_root(&state)?;
+    let to = match to.split_once(':') {
+        Some(("library", id)) => FilesTo::Library(id.parse().map_err(|_| msg("Bad drop target"))?),
+        Some(("model", id)) => FilesTo::Model(id.parse().map_err(|_| msg("Bad drop target"))?),
+        _ => return Err(msg("Bad drop target")),
+    };
+    touch(&state, from);
+    if let FilesTo::Model(id) = to {
+        touch(&state, id);
+    }
+    let out = merge::split_files(&mut state.db.lock().unwrap(), Path::new(&root), from, &rels, to)?;
+    touch(&state, out.model_id);
+    Ok(out)
+}
+
 #[tauri::command]
 pub async fn hide_model(state: State<'_, AppState>, id: i64) -> AppResult<MoveOutcome> {
     let root = store_root(&state)?;
@@ -593,16 +613,6 @@ pub async fn open_in_slicer(state: State<'_, AppState>, model_id: i64, rels: Vec
     }
     std::process::Command::new(&slicer).args(&paths).spawn().map_err(|e| msg(format!("Couldn't start the slicer: {e}")))?;
     Ok(())
-}
-
-/// Absolute paths to drag out of the app: the given files of a model, or its default set.
-#[tauri::command]
-pub fn model_file_paths(state: State<'_, AppState>, model_id: i64, rels: Vec<String>) -> AppResult<Vec<String>> {
-    let root = store_root(&state)?;
-    Ok(ops::model_file_paths(&state.db.lock().unwrap(), Path::new(&root), model_id, &rels)?
-        .into_iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -713,15 +723,28 @@ pub fn backup_on_exit(app: &AppHandle) {
     }
 }
 
-/// The picture Windows shows under the cursor while dragging files out.
+/// Drags a model's files out of the window into Explorer or the slicer, as a copy (dragout.rs):
+/// the given files, or its default set. It answers when the drag ends: true when they were dropped.
 #[tauri::command]
-pub fn drag_icon() -> AppResult<String> {
-    let path = paths::cache_dir().join("drag-icon.png");
-    if !path.exists() {
-        std::fs::create_dir_all(paths::cache_dir())?;
-        std::fs::write(&path, include_bytes!("../icons/128x128.png"))?;
+pub async fn drag_out(app: AppHandle, state: State<'_, AppState>, model_id: i64, rels: Vec<String>) -> AppResult<bool> {
+    let root = store_root(&state)?;
+    let paths = ops::model_file_paths(&state.db.lock().unwrap(), Path::new(&root), model_id, &rels)?;
+    if paths.is_empty() {
+        return Err(msg("This model has no 3D files to drag"));
     }
-    Ok(path.to_string_lossy().into_owned())
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        // Never let a failure here take the window down with it.
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dragout::drag_files(&paths)))
+            .unwrap_or_else(|_| Err("The drag failed".into()));
+        let _ = tx.send(ended);
+    })
+    .map_err(|e| msg(e.to_string()))?;
+    let ended = tauri::async_runtime::spawn_blocking(move || rx.recv())
+        .await
+        .map_err(|e| msg(e.to_string()))?
+        .map_err(|_| msg("The drag failed"))?;
+    Ok(ended.map_err(msg)? == dragout::Ended::Dropped)
 }
 
 /// Opens a folder in Explorer. Only paths inside the store root are allowed.

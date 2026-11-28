@@ -5,7 +5,8 @@
 // G-code (3); library and model operations, the trash and the slicer (4); the watcher, orphans,
 // backups and the unreachable store (5); the tidy-up (6); then splitting an inbox folder into
 // models and dropping on the open library; then merging models, the tray's height, inbox items in
-// the side panel, and reviewing details from a source page. Explorer drops can't be scripted.
+// the side panel, reviewing details from a source page, dragging out, and splitting a model.
+// Explorer drops can't be scripted, nor a drop into another app.
 // Screenshots go to the folder given as the first argument (default app/dev-data/screens).
 //
 //   npm --prefix app run ui-check -- <screenshot-folder>
@@ -284,7 +285,7 @@ const exists = (rel) => existsSync(join(store, ...rel.split("/")));
 await app.click('[aria-label="New library"]');
 await answer("Prints");
 await app.waitFor(`!!document.querySelector('[data-library="Prints"]')`);
-await app.waitFor(`document.querySelector('.toolbar h1')?.textContent === 'Prints'`, 5000).catch(() => {});
+await app.waitFor(`document.querySelector('.toolbar h1')?.textContent === 'Prints'`, 15000).catch(() => {});
 check("new library: listed, folder created, opened", exists("Prints") && (await app.evaluate(`document.querySelector('.toolbar h1').textContent`)) === "Prints");
 await contextMenu('[data-library="Prints"]');
 await app.click('[data-menu="Rename…"]');
@@ -738,6 +739,57 @@ const fetched = await invoke("get_model", { id: hookId, includeHidden: true });
 check("the picked details are saved", fetched.folder === "Wall hook XL" && fetched.designer === "Ann" && fetched.tags.join() === "hook,round" && fetched.notes.includes("Print at 0.2 mm."), JSON.stringify({ f: fetched.folder, d: fetched.designer, t: fetched.tags }));
 check("the model folder is renamed on disk", existsSync(S("Parts bin", "Wall hook XL", "spacer.stl")));
 server.close();
+
+// ---------------------------------------------------------------- dragging out, and splitting a model
+// A file dragged out of the window is handed to Windows. With no real button held the drag is
+// cancelled at once, and the app carries on (the old drag-out took the whole app down on a share).
+await app.drag('.panel [data-file="spacer.stl"] .file-name', { x: 0, y: 300 }, "null");
+await sleep(1000);
+check("dragging a file out of the window leaves the app running", (await text(".panel h2")).join() === "Wall hook XL");
+check("and reports no error", !(await text(".toast.error")).some((t) => /drag/i.test(t)), (await text(".toast.error")).join(" | "));
+
+// Ticked files dragged onto a library become a new model there. Toasts float over the panel's
+// file list, so the drags wait for them to go.
+const noToasts = () => app.waitFor(`!document.querySelector('.toast')`, 20000);
+await app.click('.panel [data-file="spacer.stl"] .file-tick');
+await noToasts();
+check("ticking a file says what dragging it does", (await text(".pick-bar")).join().includes("1 file picked"));
+const toolsId = await app.evaluate(`document.querySelector('[data-library="Tools"]').dataset.drop`);
+hover = await app.drag('.panel [data-file="spacer.stl"] .file-name', '[data-library="Tools"]');
+check("picked files drag onto a library", hover === toolsId, hover);
+await app.waitFor(`!!document.querySelector('.dialog [data-dialog="confirm"]')`);
+const splitTitle = (await text(".dialog h2")).join();
+check("splitting asks first", splitTitle.includes("Make a new model from “spacer.stl”"), splitTitle);
+await app.screenshot(join(shots, "25-split-confirm.png"));
+await app.click('.dialog [data-dialog="confirm"]');
+await app.waitFor(`document.querySelector('.panel h2')?.textContent === 'Wall hook XL' && !document.querySelector('.panel [data-file="spacer.stl"]')`, 15000);
+check("the file becomes a model of its own", files(S("Tools", "spacer")).join() === "spacer.stl", files(S("Tools", "spacer")).join());
+check("and leaves the model it was in", files(S("Parts bin", "Wall hook XL")).join() === "files,files/hook.stl", files(S("Parts bin", "Wall hook XL")).join());
+
+// A file dragged onto another model's tile moves into it.
+await app.click(".sidebar .nav-item");
+await openModel("Knight");
+await noToasts();
+const spacerTile = await idOf("spacer");
+hover = await app.drag('.panel [data-file="phone_stand.stl"] .file-name', '.tile[data-model="spacer"]');
+check("a file drags onto another model", hover === `model:${spacerTile}`, hover);
+await app.waitFor(`!!document.querySelector('.dialog [data-dialog="confirm"]')`);
+check("moving files asks first", (await text(".dialog h2")).join().includes("Move “phone_stand.stl” into “spacer”"), (await text(".dialog h2")).join());
+await app.click('.dialog [data-dialog="confirm"]');
+await app.waitFor(`document.querySelector('.panel h2')?.textContent === 'Knight' && !document.querySelector('.panel [data-file="phone_stand.stl"]')`, 15000);
+check("the file moves into that model", files(S("Tools", "spacer")).join() === "phone_stand.stl,spacer.stl", files(S("Tools", "spacer")).join());
+check("the rest stays", files(S("Miniatures", "Knight")).join() === "knight.stl,phone_stand.png", files(S("Miniatures", "Knight")).join());
+await app.screenshot(join(shots, "26-split-done.png"));
+
+// Every file of a model dragged onto another is the model merging, as its tile would.
+await openModel("Wall hook XL");
+await noToasts();
+await app.drag('.panel [data-file="files/hook.stl"] .file-name', '.tile[data-model="Knight"]');
+await app.waitFor(`!!document.querySelector('.dialog [data-dialog="cancel"]')`);
+check("all of a model's files is a merge", (await text(".dialog h2")).join().includes("Merge “Wall hook XL” into “Knight”"), (await text(".dialog h2")).join());
+await app.click('.dialog [data-dialog="cancel"]');
+await sleep(300);
+check("cancelled: nothing moved", files(S("Parts bin", "Wall hook XL")).join() === "files,files/hook.stl");
 
 app.close();
 console.log(failures.length ? `\n${failures.length} FAILED` : "\nALL PASSED");

@@ -3,8 +3,9 @@
 // - Inside the app: pointer events with pointer capture, never HTML5 drag and drop, which Tauri's
 //   native file drop breaks on Windows. Inbox items and their parts drop on libraries, the open
 //   library's grid and model tiles (filing); model tiles drop on libraries (moving).
-// - Out of the app: a drag that leaves the window is handed to Windows (tauri-plugin-drag), with
-//   the button still held, so it carries on into Explorer or the slicer. Always a copy.
+// - Out of the app: a drag that leaves the window is handed to Windows (the drag_out command,
+//   dragout.rs), with the button still held, so it carries on into Explorer or the slicer. Always a
+//   copy.
 // - From Explorer: Tauri's native drop. Its positions are physical pixels relative to the webview,
 //   so they're divided by devicePixelRatio before hit-testing.
 //
@@ -13,7 +14,6 @@
 // file anything already in the store anyway).
 
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { startDrag } from "@crabnebula/tauri-plugin-drag";
 import { api, parseDropTarget } from "./api";
 import { errorText, useApp } from "./store";
 
@@ -34,24 +34,29 @@ export function consumeDragClick(): boolean {
 }
 
 let outgoing = false;
-let iconPath: Promise<string> | null = null;
 
-/** Hands files to Windows as a drag (copy), e.g. into an Explorer folder or the slicer. */
-export async function dragFilesOut(paths: string[]) {
-  if (!paths.length) return;
+/** Files of a model to drag out: the given ones, or its default set when empty. */
+export type DragOutFiles = { modelId: number; rels: string[] };
+
+/** Hands a model's files to Windows as a drag (copy), e.g. into an Explorer folder or the slicer. */
+export async function dragFilesOut({ modelId, rels }: DragOutFiles) {
   outgoing = true;
   setHover(null);
-  const safety = setTimeout(() => (outgoing = false), 60_000);
   try {
-    iconPath ??= api.dragIcon();
-    await startDrag({ item: paths, icon: await iconPath, mode: "copy" }, () => {
-      outgoing = false;
-      clearTimeout(safety);
-    });
+    await api.dragOut(modelId, rels);
   } catch (err) {
-    outgoing = false;
-    clearTimeout(safety);
     useApp.getState().toast(`Couldn't drag out: ${errorText(err)}`, "error");
+  } finally {
+    outgoing = false;
+    // A drag cancelled before Windows took it leaves the button to come up over the app. Until it
+    // does (or briefly, if it already has elsewhere), text stays unselectable, and what it swept
+    // over is unselected: otherwise the next press drags that selection instead of a tile or file.
+    const done = () => {
+      document.body.classList.remove("no-select");
+      getSelection()?.removeAllRanges();
+    };
+    window.addEventListener("pointerup", done, { once: true, capture: true });
+    setTimeout(done, 1500);
   }
 }
 
@@ -62,7 +67,7 @@ export type DragOptions = {
   accepts: (key: string) => boolean;
   onDrop?: (key: string) => void;
   /** When set, leaving the window hands the drag to Windows with these files. */
-  dragOut?: () => Promise<string[]>;
+  dragOut?: DragOutFiles;
 };
 
 /** Starts a pointer drag from a pointerdown; it becomes a drag after 5 px of movement. */
@@ -73,9 +78,16 @@ export function startPointerDrag(e: React.PointerEvent<HTMLElement>, opts: DragO
   const startX = e.clientX;
   const startY = e.clientY;
   let active = false;
+  let handedOut = false;
   const ghost = document.getElementById("drag-ghost");
-  // Capture from the start, so the release is seen wherever it happens.
+  // Capture from the start, so the moves and the release come to us wherever they happen. They're
+  // listened for on the window, not the element: a re-render can replace the element mid-drag,
+  // which drops the capture, and the release must still end the drag.
   el.setPointerCapture(pointerId);
+  // No text selection while the button is down, and none left over: a press on selected text
+  // starts the browser's own drag of it, which cancels ours.
+  document.body.classList.add("no-select");
+  getSelection()?.removeAllRanges();
 
   const target = (x: number, y: number) => {
     const key = hitTest(x, y);
@@ -83,15 +95,17 @@ export function startPointerDrag(e: React.PointerEvent<HTMLElement>, opts: DragO
   };
 
   const finish = () => {
-    el.removeEventListener("pointermove", onMove);
-    el.removeEventListener("pointerup", onUp);
-    el.removeEventListener("pointercancel", onCancel);
+    window.removeEventListener("pointermove", onMove, true);
+    window.removeEventListener("pointerup", onUp, true);
+    window.removeEventListener("pointercancel", onCancel, true);
     if (ghost) ghost.style.display = "none";
     document.body.classList.remove("dragging");
+    if (!handedOut) document.body.classList.remove("no-select");
     setHover(null);
   };
 
   const onMove = (ev: PointerEvent) => {
+    if (ev.pointerId !== pointerId) return;
     if (!active) {
       if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return;
       active = true;
@@ -104,6 +118,7 @@ export function startPointerDrag(e: React.PointerEvent<HTMLElement>, opts: DragO
     const outside = ev.clientX <= 0 || ev.clientY <= 0 || ev.clientX >= window.innerWidth - 1 || ev.clientY >= window.innerHeight - 1;
     if (outside && opts.dragOut) {
       // Hand off to Windows: the button is still down, so the OS drag carries on from here.
+      handedOut = true;
       finish();
       suppressClick = true;
       try {
@@ -111,7 +126,7 @@ export function startPointerDrag(e: React.PointerEvent<HTMLElement>, opts: DragO
       } catch {
         /* already released */
       }
-      void opts.dragOut().then(dragFilesOut, (err) => useApp.getState().toast(errorText(err), "error"));
+      void dragFilesOut(opts.dragOut);
       return;
     }
     if (ghost) ghost.style.transform = `translate(${ev.clientX + 14}px, ${ev.clientY + 12}px)`;
@@ -119,6 +134,7 @@ export function startPointerDrag(e: React.PointerEvent<HTMLElement>, opts: DragO
   };
 
   const onUp = (ev: PointerEvent) => {
+    if (ev.pointerId !== pointerId) return;
     finish();
     if (!active) return;
     suppressClick = true;
@@ -126,11 +142,11 @@ export function startPointerDrag(e: React.PointerEvent<HTMLElement>, opts: DragO
     if (key) opts.onDrop?.(key);
   };
 
-  const onCancel = () => finish();
+  const onCancel = (ev: PointerEvent) => ev.pointerId === pointerId && finish();
 
-  el.addEventListener("pointermove", onMove);
-  el.addEventListener("pointerup", onUp);
-  el.addEventListener("pointercancel", onCancel);
+  window.addEventListener("pointermove", onMove, true);
+  window.addEventListener("pointerup", onUp, true);
+  window.addEventListener("pointercancel", onCancel, true);
 }
 
 /** Drags inbox items: onto a library (new model) or a model tile (add to it). */

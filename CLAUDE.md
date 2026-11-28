@@ -74,8 +74,12 @@ user concrete steps.
   viewer or the slicer gets.
 - **Drag and drop** (spec, "Drag and drop"): Explorer drops through Tauri's native drop, hit-tested with
   `elementFromPoint` after dividing by `devicePixelRatio`; drags inside the app use pointer events, never
-  HTML5 drag and drop (broken with the native drop on); drag-out via `tauri-plugin-drag`. Ignore native
-  drop events while the app's own drag-out is in progress, and never file a file that is already in the store.
+  HTML5 drag and drop (broken with the native drop on), with their move and release listeners on the
+  window; drag-out via our own `drag_out` (`dragout.rs`). Ignore native drop events while the app's own
+  drag-out is in progress, and never file a file that is already in the store.
+- **Drag-out never canonicalizes a path and never panics** (`dragout.rs`): the store is usually on a share,
+  and `\\?\UNC\…` (what `canonicalize` makes of `\\server\share`) is a path the shell refuses. A panic there
+  is on the main thread and closes the app, which is why `tauri-plugin-drag` was replaced.
 - **Inbox parts** (a folder or file inside a folder item, `inboxParts.ts`) are paths the window builds.
   The backend accepts a path from the window only through `inbox::containing_inbox` (inside an inbox
   folder, no `..`): `inside_inbox` for recycling and previews, `inbox_item` (direct children) for Ignore.
@@ -93,9 +97,10 @@ user concrete steps.
 - **Store operations are single folder renames** (`ops.rs`): rename on disk, then update the catalog, and undo
   the rename if the update fails. A trashed model keeps its row (`present = 0`, `trash_path` set); nothing
   may revive or orphan it. Operations add their model to `filed_during_scan` so a concurrent scan keeps it.
-- **A merge (`merge.rs`) is the one store operation that moves files, not a folder**: per-file renames with a
-  journal, undone in reverse on any failure, including a failed catalog transaction. Duplicates are deleted
-  and the emptied folder removed only after the catalog commit.
+- **A merge or a split (`merge.rs`) are the store operations that move files, not a folder**: per-file renames
+  with a journal, undone in reverse on any failure, including a failed catalog transaction. Duplicates are
+  deleted and emptied folders removed only after the catalog commit. A split of every file is refused: the
+  window does that as a move or a merge.
 - **Fetching from a source page (`source.rs`) sends only the URL**, names the app in the user agent, and
   never works around a site that refuses it (no browser imitation, no TLS tricks). It saves nothing: the
   review dialog does, through the usual commands.

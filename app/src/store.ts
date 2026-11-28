@@ -30,6 +30,7 @@ import {
   type TrashItem,
   type Orphan,
   libraryLabel,
+  parseDropTarget,
 } from "./api";
 import { overlaps, selectablePaths } from "./inboxParts";
 
@@ -143,6 +144,8 @@ type AppState = {
   renameModel: (id: number, current: string) => Promise<void>;
   moveModel: (id: number, libraryId: number) => Promise<void>;
   mergeModels: (from: { id: number; folder: string }, intoId: number) => Promise<void>;
+  /** Some of a model's files dropped on a library (a new model) or another model; true when moved. */
+  splitFiles: (from: ModelDetail, rels: string[], target: string) => Promise<boolean>;
   /** Reads the source page and opens the review; false when nothing came of it. */
   fetchSource: (modelId: number, url: string) => Promise<boolean>;
   applySource: (pick: SourcePick | null) => Promise<void>;
@@ -573,6 +576,57 @@ export const useApp = create<AppState>((set, get) => ({
       await get().select(intoId);
     } catch (err) {
       get().toast(errorText(err), "error");
+    }
+  },
+
+  splitFiles: async (from, rels, target) => {
+    const to = parseDropTarget(target);
+    if (!to || !rels.length) return false;
+    // Every file: that's the model itself moving, or merging, as dragging its tile does.
+    if (rels.length >= from.files.length) {
+      if (to.type === "library") {
+        if (to.id === from.libraryId) return false;
+        await get().moveModel(from.id, to.id);
+      } else await get().mergeModels({ id: from.id, folder: from.folder }, to.id);
+      return true;
+    }
+    const what = rels.length === 1 ? `“${rels[0].split("/").pop()}”` : `${rels.length} files`;
+    const into = to.type === "model" ? get().models.find((m) => m.id === to.id)?.folder : undefined;
+    const lib = get().libraries.find((l) => l.id === to.id)?.name;
+    const ok = await get().ask(
+      to.type === "model"
+        ? {
+            title: `Move ${what} into “${into ?? "that model"}”?`,
+            body:
+              `${rels.length === 1 ? "It leaves" : "They leave"} “${from.folder}”, keeping ${rels.length === 1 ? "its folder" : "their folders"}. ` +
+              "An identical file already there is kept once; a different one with the same name is saved as “name (2)”.",
+            confirmLabel: "Move",
+          }
+        : {
+            title: `Make a new model from ${what}?`,
+            body:
+              `${rels.length === 1 ? "It moves" : "They move"} out of “${from.folder}” into a new model in ${lib ? libraryLabel(lib) : "that library"}, ` +
+              (rels.length === 1 ? "named after its folder if it's in one, otherwise after the file. " : "named after their folder if they share one, otherwise after the first 3D file. ") +
+              "Rename it afterwards if you like.",
+            confirmLabel: "Make model",
+          },
+    );
+    if (!ok) return false;
+    try {
+      const out = await api.splitFiles(from.id, rels, target);
+      const extra = [
+        out.duplicates ? `${out.duplicates} identical ${out.duplicates === 1 ? "file was" : "files were"} already there` : "",
+        out.renamed.length ? `${out.renamed.length} saved under a new name` : "",
+      ].filter(Boolean);
+      const where = to.type === "model" ? `“${out.folder}”` : `a new model “${out.folder}” in ${libraryLabel(out.libraryName)}`;
+      get().toast(`Moved ${what} to ${where}${extra.length ? ` (${extra.join(", ")})` : ""}`);
+      if (out.warning) get().toast(out.warning, "error");
+      await get().refresh();
+      await get().select(from.id);
+      return true;
+    } catch (err) {
+      get().toast(errorText(err), "error");
+      return false;
     }
   },
 

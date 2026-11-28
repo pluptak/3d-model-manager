@@ -59,9 +59,13 @@ export async function connect(port = 9223, urlPart = "localhost:1430") {
       }
       throw new Error(`Timed out waiting for: ${expression}`);
     },
+    /** Clicks the first element matching selector, waiting up to 5 s for it (menus and dialogs open a beat later on a busy machine). */
     async click(selector) {
-      const ok = await evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; el.click(); return true; })()`);
-      if (!ok) throw new Error(`No element for ${selector}`);
+      const start = Date.now();
+      while (!(await evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; el.click(); return true; })()`))) {
+        if (Date.now() - start > 5000) throw new Error(`No element for ${selector}`);
+        await sleep(100);
+      }
       await sleep(250);
     },
     async type(selector, text) {

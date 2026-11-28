@@ -1,6 +1,8 @@
 // The model panel: the 3D viewer, where the model lives, its tags, source, designer and notes (saved
 // on blur), G-code print info, and its files. Clicking a file highlights it in the viewer (and shows
-// it there when it's in a subfolder); the pin sets it as the model's cover.
+// it there when it's in a subfolder); the pin sets it as the model's cover. Files are ticked to be
+// dragged together: onto a library (a new model) or another model (docs/spec.md, "Splitting a
+// model"), or out of the window as copies.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApp } from "../store";
@@ -69,12 +71,19 @@ function useAutosave(modelId: number, field: MetaField, initial: string) {
 
 function PanelBody({ detail }: { detail: ModelDetail }) {
   const allTags = useApp((s) => s.tags);
-  const { saveTags, setCover, setFileUnit, toast, openInSlicer, openMenu, fetchSource } = useApp.getState();
+  const { saveTags, setCover, setFileUnit, toast, openInSlicer, openMenu, fetchSource, splitFiles } = useApp.getState();
   const [fetching, setFetching] = useState(false);
   const sourceUrl = useAutosave(detail.id, "sourceUrl", detail.sourceUrl);
   const designer = useAutosave(detail.id, "designer", detail.designer);
   const notes = useAutosave(detail.id, "notes", detail.notes);
   const [selected, setSelected] = useState<string | null>(null);
+  const [ticked, setTicked] = useState<Set<string>>(() => new Set());
+  const toggleTick = (rel: string) => {
+    const next = new Set(ticked);
+    if (next.has(rel)) next.delete(rel);
+    else next.add(rel);
+    setTicked(next);
+  };
 
   const groups: [string, FileRow[]][] = [
     ["3D files", detail.files.filter((f) => ["mesh", "gcode", "cad", "source"].includes(f.kind))],
@@ -180,10 +189,22 @@ function PanelBody({ detail }: { detail: ModelDetail }) {
         </section>
       )}
 
+      {ticked.size > 0 && (
+        <div className="pick-bar" role="status">
+          <span>
+            <b>{ticked.size}</b> {ticked.size === 1 ? "file" : "files"} picked. Drag {ticked.size === 1 ? "it" : "them"} onto a library to make a new
+            model, or onto a model to move {ticked.size === 1 ? "it" : "them"} there.
+          </span>
+          <button className="link" onClick={() => setTicked(new Set())}>
+            Clear
+          </button>
+        </div>
+      )}
+
       {groups
         .filter(([, files]) => files.length > 0)
         .map(([title, files]) => (
-          <section key={title} className="files">
+          <section key={title} className={`files ${ticked.size ? "picking" : ""}`}>
             <h3>
               {title} <span className="subtle">{files.length}</span>
             </h3>
@@ -197,16 +218,27 @@ function PanelBody({ detail }: { detail: ModelDetail }) {
                     data-file={f.relPath}
                     className={`file-row ${selected === f.relPath ? "selected" : ""}`}
                     onClick={() => !consumeDragClick() && setSelected(selected === f.relPath ? null : f.relPath)}
-                    // Drag a file out of the window into Explorer or the slicer (a copy).
+                    // Drag the file, or every ticked file when it's one of them: onto a library or
+                    // another model to move them there, or out of the window as copies.
                     onPointerDown={(e) => {
-                      if ((e.target as HTMLElement).closest("button")) return;
+                      if ((e.target as HTMLElement).closest("button, input")) return;
+                      const rels = ticked.has(f.relPath) ? [...ticked] : [f.relPath];
                       startPointerDrag(e, {
-                        label: f.relPath,
-                        accepts: () => false,
-                        dragOut: () => api.modelFilePaths(detail.id, [f.relPath]),
+                        label: rels.length === 1 ? f.relPath : `${rels.length} files`,
+                        accepts: (key) => key.startsWith("library:") || (key.startsWith("model:") && key !== `model:${detail.id}`),
+                        onDrop: (key) => void splitFiles(detail, rels, key),
+                        dragOut: { modelId: detail.id, rels },
                       });
                     }}
                   >
+                    <input
+                      type="checkbox"
+                      className="file-tick"
+                      checked={ticked.has(f.relPath)}
+                      onChange={() => toggleTick(f.relPath)}
+                      onClick={(e) => e.stopPropagation()}
+                      aria-label={`Pick ${f.relPath}`}
+                    />
                     <Icon name={f.kind === "image" ? "image" : f.kind === "other" ? "file" : f.kind === "gcode" ? "layers" : "cube"} size={14} />
                     <span className="file-name">{f.relPath}</span>
                     {isCover && <span className="cover-badge">Cover</span>}

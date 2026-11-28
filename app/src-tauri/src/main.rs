@@ -9,6 +9,7 @@
 mod backup;
 mod catalog;
 mod commands;
+mod dragout;
 mod error;
 mod filing;
 mod gcode;
@@ -57,7 +58,6 @@ fn main() {
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_drag::init())
         .manage(AppState {
             settings: Mutex::new(settings),
             db: Mutex::new(db),
@@ -154,14 +154,14 @@ fn main() {
             commands::rename_model,
             commands::move_model,
             commands::merge_models,
+            commands::split_files,
             commands::hide_model,
             commands::trash_model,
             commands::list_trash,
             commands::restore_model,
             commands::empty_trash,
             commands::open_in_slicer,
-            commands::model_file_paths,
-            commands::drag_icon,
+            commands::drag_out,
             commands::list_orphans,
             commands::reattach_orphan,
             commands::drop_orphan,
